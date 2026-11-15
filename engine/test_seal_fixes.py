@@ -96,7 +96,11 @@ def test_startup_runs_the_cookie_sweep(monkeypatch):
     monkeypatch.setattr(main, "WORKER", _Worker())
     monkeypatch.setattr(main, "ENGINE_MODE", "stub")
 
-    asyncio.run(main._startup())
+    async def _run_lifespan() -> None:
+        async with main._lifespan(main.app):
+            pass
+
+    asyncio.run(_run_lifespan())
     assert called == [True]
 
 

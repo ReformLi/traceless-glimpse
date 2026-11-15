@@ -79,6 +79,13 @@ internal class RecordConverters {
     @TypeConverter
     fun statusToString(value: RecordStatus): String = value.name
 
+    /**
+     * 库里出现枚举外的值（降级安装读到新版本写的行、或文件损坏）时不许抛——
+     * 这一抛会掀掉整条历史 Flow，App 直接打不开下载页。兜到 [RecordStatus.INTERRUPTED]：
+     * 它是唯一「运行期不会主动产生」的状态，既不在可复用状态表里被复用，
+     * 也不在冷启动孤儿清扫范围内，所以兜底不会顺手删掉任何东西。
+     */
     @TypeConverter
-    fun stringToStatus(value: String): RecordStatus = RecordStatus.valueOf(value)
+    fun stringToStatus(value: String): RecordStatus =
+        RecordStatus.entries.firstOrNull { it.name == value } ?: RecordStatus.INTERRUPTED
 }

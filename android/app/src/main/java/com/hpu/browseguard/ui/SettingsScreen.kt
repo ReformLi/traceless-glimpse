@@ -988,7 +988,7 @@ private fun SettingsScreenPreview() {
                 connection = Connection.Connected(
                     health = HealthResponse(
                         status = "ok",
-                        version = "0.2.0",
+                        version = "0.1.0",
                         protocolVersion = "0.2",
                         uptimeSeconds = 3720,
                     ),

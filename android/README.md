@@ -5,17 +5,19 @@
 切到本机后，`data/backend/` 里不出现 `EngineClient`、`TaskCreateRequest`、`DownloadRequest`、`encode(`，
 这条由 `TaskNeverGoesOnTheWireTest.localSideStaysOffTheWire` 扫源码钉住：本机的活不借引擎的协议发言。
 
-## 现状（M13 收官）
+## 现状（M25 · 封板 1.2.0）
 
 - 已接入 Gradle 构建，是 `settings.gradle.kts` 里的 `:android:app`，协议模型直接复用 `:shared`（KMP）单一来源，不重复定义。
 - UI 是 Jetpack Compose + Material 3（`buildFeatures.compose = true`），不是模板时代的 Views 栈。
 - 存储用 Room（历史记录 + 播放进度，DB v5），网络用 OkHttp，`WebView` 走 androidx.webkit，播放用 Media3 ExoPlayer。
 - `minSdk 29`（PRD NFR-05 Android 10+）、`targetSdk 36`、`compileSdk 36.1`、AGP 9.1.0 / Gradle 9.3.1。
-- `versionName = "1.1.0"`、`versionCode = 1`。发版只需两步：`./gradlew.bat :android:app:assembleRelease`
+- `versionName = "1.2.0"`、`versionCode = 1`。发版只需两步：`./gradlew.bat :android:app:assembleRelease`
   出包，`apksigner verify --verbose --print-certs <apk>` 验签。**出包后当场归档 mapping（不可跳过）**：
   把 `android/app/build/outputs/mapping/release/mapping.txt` gzip 成
   `release-artifacts/mapping-v<versionName>-code<versionCode>.txt.gz`。文件名必须带 `versionCode`——
   崩栈还原时错配 mapping 不会报错，它会安静地把堆栈「还原」成另一个函数的名字。
+  **但 `versionCode` 从 1.0 到 1.2.0 一直是 1**，三个版本的归档名都落在 `-code1` 上，这层防错配保护
+  目前等于没有——真正区分靠的是 `versionName`。下次动版本号时把 `versionCode` 一起递增。
   还原用 AGP `builder` jar 里的 `com.android.tools.r8.retrace.Retrace`（SDK 的 build-tools 里没有它），
   且只吃明文，喂 `.gz` 会报 `InvalidMappingFileException`。
 
@@ -29,8 +31,10 @@
 本机的 HLS 链路是这条路径上最重的一段，值得单列：
 
 1. `HlsPlaylistParser` 解析清单（master/media、EXTINF、密钥 URI、分片地址），`#EXT-X-KEY` 只对后续分片生效。
-2. `HlsDownloader` 固定 4 个并发槽位、按清单顺序落盘，每段 1 次正常 + 2 次退避重试
-   （401/403/404/405/410 不重试）；密钥按 URI 缓存并串行化获取；内存峰值钉在 4 段以内。
+2. `HlsDownloader` 的并发槽位由 `data/download/HlsConcurrency.kt` 注入（M25：默认 3，闭区间 1~8；
+   请求字段越界直接拒绝，构造期拿到坏值回落默认，绝不开出 0 个槽位卡死），按清单顺序落盘，
+   每段 1 次正常 + 2 次退避重试（400/401/403/404/405/410 不重试）；密钥按 URI 缓存并串行化获取；
+   内存峰值钉在「槽位数」段以内。引擎侧 `engine/services/hls_concurrency.py` 与这三个常量逐字对齐。
    `METHOD=AES-128` 的段在落盘前解密（M14）：key 请求复用同一条 `execute()`，带同样的 Referer/UA/Cookie；
    无显式 `IV` 时用 `EXT-X-MEDIA-SEQUENCE + 下标` 的 16 字节大端序；`AES/CBC/NoPadding`，解密后
    只在非 188 对齐时裁掉尾部 PKCS7。SAMPLE-AES / Widevine / FairPlay 仍按 DRM 拒绝。
@@ -143,7 +147,7 @@ com.hpu.browseguard
 # 出 debug 包（产物在 android/app/build/outputs/apk/debug/app-debug.apk）
 .\gradlew.bat :android:app:assembleDebug
 
-# 本模块 JVM 单测：471 项，不需要设备
+# 本模块 JVM 单测：579 项，不需要设备
 .\gradlew.bat :android:app:testDebugUnitTest --rerun
 ```
 

@@ -29,6 +29,7 @@ import re
 import sys
 import threading
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -1178,11 +1179,8 @@ def install_console_logging(stream=None) -> logging.Handler:
     return handler
 
 
-app = FastAPI(title="Traceless Glimpse Engine", version=ENGINE_VERSION)
-
-
-@app.on_event("startup")
-async def _startup() -> None:
+@asynccontextmanager
+async def _lifespan(_: FastAPI):
     install_console_logging()
     install_log_redaction()
     # Taskkill / 断电不会执行 finally：上次进程留在 %TEMP% 的 Cookie 明文副本，
@@ -1194,11 +1192,11 @@ async def _startup() -> None:
         for record in list(TASKS.values()):
             if record.task.status == TaskStatus.QUEUED:
                 WORKER.submit(record.task.id)
-
-
-@app.on_event("shutdown")
-async def _shutdown() -> None:
+    yield
     await WORKER.stop()
+
+
+app = FastAPI(title="Traceless Glimpse Engine", version=ENGINE_VERSION, lifespan=_lifespan)
 
 
 @app.middleware("http")

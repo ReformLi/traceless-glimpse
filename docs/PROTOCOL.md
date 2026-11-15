@@ -388,6 +388,10 @@
 | `ENGINE_BUSY`             | internal | 是         | 引擎繁忙，请稍后重试        | 队列/并发上限                         |
 | `TASK_STATE_CONFLICT`     | internal | 否         | 任务当前状态不允许该操作      | 状态机冲突                           |
 | `UNKNOWN`                 | internal | 否         | 未知错误              | 兜底，`detail` 带 traceId           |
+| `VALIDATION_ERROR`        | input    | 否         | 请求参数不合法           | 裁决新增（§5 原表外）。请求体结构合法但取值非法，如 `hlsConcurrency` 越界（§3.8）；HTTP `422` |
+| `NOT_FOUND`               | input    | 否         | 请求的资源不存在          | 裁决新增（§5 原表外）。路径参数指向的 taskId 不在库中；HTTP `404` |
+
+> 表共 **30** 个码，与 `engine/models.py` 的 `ErrorCode`、`shared/.../ErrorPayload.kt` 的 `ErrorCode` 逐条对齐（code / category / retryable / message 四列全等，由 `scripts/check_schema.py` 的 `error_payload.json` 口径与两侧枚举守卫）。末两行是 M0 后的裁决新增，此前只散见于 §3.8 与 changelog。
 
 > `retryable=true` 的错误，客户端可自动重试；引擎侧对同一任务默认最多重试 3 次，指数退避。
 
@@ -400,6 +404,7 @@
 | 方法     | 路径                             | 说明             | 优先级 |
 | ------ | ------------------------------ | -------------- | --- |
 | GET    | `/v1/health`                   | 健康检查与版本        | P0  |
+| GET    | `/v1/peers`                    | 联机设备与最近任务来源（M22 新增，桌面端「运行状态」卡的唯一数据源）。**只读、无鉴权**：在 FR-SEC-05 的 `0.0.0.0:8730` 默认监听下，局域网内任何设备都能读到最近 10 条任务的来源域名与联机 IP。`sourceHost` 只有域名，不带路径与查询串 | P1  |
 | GET    | `/v1/privacy/selfcheck`        | 隐私自检信息         | P1  |
 | POST   | `/v1/tasks`                    | 创建任务           | P0  |
 | GET    | `/v1/tasks`                    | 任务列表           | P0  |
@@ -408,8 +413,9 @@
 | GET    | `/v1/tasks/{id}/formats`       | 可用格式列表         | P0  |
 | POST   | `/v1/tasks/{id}/download`      | 选择格式并开始下载      | P0  |
 | POST   | `/v1/tasks/{id}/cancel`        | 取消任务           | P0  |
-| DELETE | `/v1/tasks/{id}`               | 删除任务记录（不删媒体文件） | P1  |
-| GET    | `/v1/tasks/{id}/events`        | SSE 进度推送（可选）   | P1  |
+| GET    | `/v1/_debug/download-counter`  | **非协议端点**。M0 桩自检遗留，仅 `BGV_ENABLE_DEBUG_ENDPOINTS=1` 时开放，否则 `404`；不参与任何协议流程 | —   |
+| DELETE | `/v1/tasks/{id}`               | 删除任务记录（不删媒体文件）。**未实现**——`engine/main.py` 无 delete 路由，`TaskStore` 也无单条删除方法，`tasks.db` 因此只增不减 | P1（未实现） |
+| GET    | `/v1/tasks/{id}/events`        | SSE 进度推送（可选）。**未实现**，v0.2 仅轮询（见 §11-1） | P1（未实现） |
 
 ### 6.2 `POST /v1/tasks`
 
@@ -477,7 +483,7 @@
   "cacheDir": "/home/user/.cache/bgv",
   "cacheTtlHours": 48,
   "cacheSizeBytes": 0,
-  "lastCleanupAt": "2026-10-30T07:00:00Z",
+  "lastCleanupAt": null,
   "dependencyVersions": {
     "yt-dlp": "2026.10.01",
     "ffmpeg": "7.1",
@@ -485,6 +491,14 @@
   }
 }
 ```
+
+**三个字段的实际口径（勿按字面理解）**
+
+| 字段 | 实现事实 |
+| --- | --- |
+| `listenAddress` | 引擎自身缺省 `127.0.0.1:8730`（`environment.py:21`）。**桌面启动器会覆盖成 `0.0.0.0`**（`launcher.py:70` 的 `HOST` → `:619` 注入 `BGV_LISTEN_HOST`），此端点回显的是本次真实绑定，所以经启动器起来时这里就是 `0.0.0.0:8730`——与 PRD FR-SEC-05「无入站鉴权、仅限可信家庭局域网」是同一件事 |
+| `cacheTtlHours` | 恒为常量 `48`（`environment.py:139`）。**引擎当前没有缓存层**，这个数不是生效配置而是目标态；`cache_dir()` 全仓只被本端点读取，无任何写入方 |
+| `cacheSizeBytes` / `lastCleanupAt` | 因上一条，前者恒为 `0`、后者恒为 `null`。示例里写 `null` 而不是时间戳，才是真实响应形状 |
 
 ### 6.6 `GET /v1/health`
 
