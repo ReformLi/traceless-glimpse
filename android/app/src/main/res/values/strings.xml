@@ -101,6 +101,12 @@
     <string name="settings_sniff_download_section">嗅探与下载</string>
     <string name="settings_browsing_section">浏览体验</string>
     <string name="settings_privacy_section">隐私与数据</string>
+    <string name="settings_wipe">一键清理</string>
+    <string name="settings_wipe_hint">一次触发三项清理：下载历史与私有目录产物、全部 Cookie 值、浏览器站点存储与缓存。公开文件夹里的视频和电脑端引擎的数据不动。</string>
+    <string name="settings_wipe_title">一键清理全部痕迹？</string>
+    <string name="settings_wipe_body">将依次清空下载历史（含应用专属目录里的产物）、清除全部 Cookie 值、抹掉浏览器的站点存储与缓存。三步都不可撤销；常驻浏览器不会被销毁，已打开页面的内存会话可能留到下次刷新。你选的公开文件夹和电脑引擎上的文件不会被删除。</string>
+    <string name="settings_wipe_confirm">清理</string>
+    <string name="settings_wipe_cancel">取消</string>
     <string name="settings_execution_busy">有任务正在进行：等它结束或取消后才能切换</string>
     <string name="settings_show_page_label">默认直接显示网页</string>
     <string name="settings_show_page_hint">关闭后网页在后台加载，只留地址栏，适合只抓链接</string>

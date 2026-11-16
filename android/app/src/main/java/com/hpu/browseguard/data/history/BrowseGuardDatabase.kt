@@ -8,7 +8,7 @@ import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-@Database(entities = [DownloadRecord::class], version = 5, exportSchema = false)
+@Database(entities = [DownloadRecord::class], version = 5, exportSchema = true)
 @TypeConverters(RecordConverters::class)
 abstract class BrowseGuardDatabase : RoomDatabase() {
     abstract fun downloadRecords(): DownloadRecordDao
@@ -66,9 +66,16 @@ abstract class BrowseGuardDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * 整链迁移表：生产装配与迁移测试共用同一份，测试里不许另抄一遍——
+         * 抄一份就会出现「测试绿了、装到手机上还炸」的分叉。
+         */
+        internal val ALL_MIGRATIONS: Array<Migration> =
+            arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+
         fun build(context: Context): BrowseGuardDatabase =
             Room.databaseBuilder(context, BrowseGuardDatabase::class.java, "browseguard.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(*ALL_MIGRATIONS)
                 .build()
     }
 }

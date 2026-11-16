@@ -86,12 +86,22 @@ android {
     buildFeatures {
         compose = true
     }
+    sourceSets {
+        // MigrationTestHelper 从 androidTest 的 assets 里读历史 schema 建库；
+        // 导出目录同时是 git 里的契约产物（android/app/schemas/），两边共用一份。
+        getByName("androidTest").assets.srcDir("$projectDir/schemas")
+    }
     testOptions {
         // 仅为 android.util.Log.* 服务（selectorFor 的 video_only 分支要打 warning），让 JVM 单测不抛「not mocked」。
         // 约束：依赖 Android API 行为的单测必须显式 mock（或走 androidTest），不得把这里的默认返回值当断言依据。
         // 权宜方案，M3 收尾评估 mockk / Robolectric 替代。
         unitTests.isReturnDefaultValues = true
     }
+}
+
+ksp {
+    // 迁移测试的基准：Room 把当前版本的建表语句导出成 JSON，v1–v4 是历史补录（见 schemas/README）。
+    arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 kotlin {
@@ -136,4 +146,5 @@ dependencies {
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
+    androidTestImplementation(libs.androidx.room.testing)
 }

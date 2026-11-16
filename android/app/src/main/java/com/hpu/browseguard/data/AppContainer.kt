@@ -30,6 +30,8 @@ import com.hpu.browseguard.data.media.MediaProbe
 import com.hpu.browseguard.data.output.OutputPublish
 import com.hpu.browseguard.data.output.SafFileMover
 import com.hpu.browseguard.data.output.SafOutputDirectory
+import com.hpu.browseguard.data.privacy.BrowsingTraceSweeper
+import com.hpu.browseguard.data.privacy.WebViewTraceSweeper
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -64,6 +66,9 @@ class AppContainer(context: Context) : BackendProvider {
 
     /** WebView 的 Cookie 容器；`CookieManager.getInstance()` 到第一次用时再取。 */
     val cookieVault: CookieVault by lazy { WebViewCookieVault(audit = audit) }
+
+    /** 「一键清理」的浏览器侧动作：站点存储 + 缓存目录，不销毁常驻 WebView。 */
+    val traceSweeper: BrowsingTraceSweeper by lazy { WebViewTraceSweeper(app, audit) }
 
     private val webViewSniffer = LocalWebViewSniffer(app, audit, cookieConsents)
 

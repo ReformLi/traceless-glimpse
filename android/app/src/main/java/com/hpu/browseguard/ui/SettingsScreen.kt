@@ -41,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -84,6 +85,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 @Composable
 fun SettingsRoute(container: AppContainer, homeViewModel: HomeViewModel) {
@@ -107,6 +109,9 @@ fun SettingsRoute(container: AppContainer, homeViewModel: HomeViewModel) {
     // 授权表不是 Flow：进页面时读一次，撤销后立刻重读——列的就是这一份。
     var cookieHosts by remember { mutableStateOf(container.cookieConsents.grantedHosts()) }
     var confirmingClearCookies by remember { mutableStateOf(false) }
+    var confirmingWipeAll by remember { mutableStateOf(false) }
+    // 「一键清理」里的浏览器侧动作是 suspend 的：跟着设置页的生命周期跑，离开页面就取消。
+    val scope = rememberCoroutineScope()
 
     val directoryPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
@@ -156,7 +161,27 @@ fun SettingsRoute(container: AppContainer, homeViewModel: HomeViewModel) {
             cookieHosts = container.cookieConsents.grantedHosts()
         },
         onRequestClearCookies = { confirmingClearCookies = true },
+        onRequestWipeAll = { confirmingWipeAll = true },
     )
+
+    if (confirmingWipeAll) {
+        ConfirmDialog(
+            title = stringResource(R.string.settings_wipe_title),
+            message = stringResource(R.string.settings_wipe_body),
+            confirmLabel = stringResource(R.string.settings_wipe_confirm),
+            dismissLabel = stringResource(R.string.settings_wipe_cancel),
+            onConfirm = {
+                confirmingWipeAll = false
+                // 三件事各走各的既有出口，不在这里重新实现一遍清理逻辑：
+                // 历史（含沙盒产物）→ Cookie 值 → 浏览器站点存储与缓存。
+                historyViewModel.clearAll()
+                container.cookieVault.clearAll()
+                scope.launch { container.traceSweeper.sweep() }
+            },
+            onDismiss = { confirmingWipeAll = false },
+            destructive = true,
+        )
+    }
 
     if (confirmingClearCookies) {
         ConfirmDialog(
@@ -204,6 +229,7 @@ fun SettingsScreen(
     onClearHistory: () -> Unit,
     onRevokeCookieConsent: (String) -> Unit,
     onRequestClearCookies: () -> Unit,
+    onRequestWipeAll: () -> Unit,
 ) {
     var confirmingClear by remember { mutableStateOf(false) }
 
@@ -266,6 +292,7 @@ fun SettingsScreen(
             history = history,
             clearingHistory = clearingHistory,
             onRequestClearHistory = { confirmingClear = true },
+            onRequestWipeAll = onRequestWipeAll,
         )
     }
 
@@ -788,11 +815,27 @@ private fun PrivacySection(
     history: HistoryUiState,
     clearingHistory: Boolean,
     onRequestClearHistory: () -> Unit,
+    onRequestWipeAll: () -> Unit,
 ) {
     val records = history.groups.flatMap { it.records }
     val done = records.count { it.status == RecordStatus.DONE }
 
     SettingsCard(stringResource(R.string.settings_privacy_section)) {
+        // 整体入口放最上面：先一键全清，再往下才是各管一件事的细分控件。
+        BgvButton(
+            text = stringResource(R.string.settings_wipe),
+            onClick = onRequestWipeAll,
+            style = BgvButtonStyle.Destructive,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = stringResource(R.string.settings_wipe_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
         Text(
             text = stringResource(R.string.settings_cookie_section),
             style = MaterialTheme.typography.titleSmall,
@@ -1044,6 +1087,7 @@ private fun SettingsScreenPreview() {
             onClearHistory = {},
             onRevokeCookieConsent = {},
             onRequestClearCookies = {},
+            onRequestWipeAll = {},
         )
     }
 }
