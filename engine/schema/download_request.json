@@ -1,0 +1,23 @@
+{
+  "type": "object",
+  "required": [
+    "formatSelector"
+  ],
+  "properties": {
+    "formatSelector": {
+      "type": "object"
+    },
+    "namingTemplate": {
+      "type": "string",
+      "x-nullable": true
+    },
+    "postActions": {
+      "type": "array",
+      "x-nullable": true
+    },
+    "hlsConcurrency": {
+      "type": "integer",
+      "x-nullable": true
+    }
+  }
+}

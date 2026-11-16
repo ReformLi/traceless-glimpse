@@ -24,9 +24,16 @@ python -m venv .venv
   进度恒为 0（客户端只看到 0% → 已完成），`should_abort` 也不再被检查（点了取消，下载照跑）。
   现场证据是引擎日志里这一行：
   `hls_aes_ffmpeg_fallback task_id=… reason=pycryptodomex_missing impact=no_progress,no_cancel`。
-- **schema 文件命名风格**：小写蛇形，与模型导出顺序一一对应 `shared/schema/`——
-  `task.json` / `sniff_result.json` / `format_info.json` / `format_selector.json` / `post_action.json` / `error_payload.json`；
+- **schema 文件命名风格**：小写蛇形，与模型导出顺序一一对应 `shared/schema/`，共 14 个——
+  6 个核心实体（`task` / `sniff_result` / `format_info` / `format_selector` / `post_action` / `error_payload`）、
+  2 个请求体（`task_create_request` / `download_request`）、2 个只读端点响应
+  （`health_response` / `selfcheck_response`）、4 个信封（`sniff_results_response` /
+  `formats_response` / `task_list_response` / `error_envelope`），后缀均为 `.json`。
   导出命令：`.\.venv\Scripts\python.exe export_schema.py`。
+  P2-12 之前只导前 6 个：请求体与响应在 `:shared` 有模型、引擎侧是 `main.py` 手搓 dict，
+  合同只有客户端一边签字。现在所有协议响应都经模型序列化，多一个键、少一个键或改一个类型
+  都会在端点那一行当场抛。三处清单（本脚本、`:shared` 的 `EXPORTED_MODELS`、
+  `scripts/check_schema.py`）由 `test_schema_parity.py` 钉住同步。
 - **可空性标记 `x-nullable: true`**：字段类型允许 `null` 时由导出脚本写入，来源是 Pydantic
   `Optional[...]` 生成的 `anyOf` 里的 `{"type":"null"}` 分支；不可空字段不带该键。
   它与 `required` 是两条轴——`required` 说「字段必须出现在 JSON 里」，`x-nullable` 说「值可以是 null」。
@@ -38,9 +45,15 @@ python -m venv .venv
   未设置时 `lazy` / `explicit` 均不读取任何 Cookie；协议层不能指定文件路径。
 - `BGV_OUTPUT_DIR_ALLOWLIST`：输出目录白名单（`os.pathsep` 分隔）。
 - `BGV_ENABLE_DEBUG_ENDPOINTS=1`：开放 `/v1/_debug/download-counter`，默认 404。
-- `BGV_CACHE_DIR`：仅用于 `GET /v1/privacy/selfcheck` 报告的缓存目录；缺省为
-  Windows `%LOCALAPPDATA%\BGV\cache`，其他平台 `$XDG_CACHE_HOME/bgv` 或 `~/.cache/bgv`。
+- `BGV_CACHE_DIR`：仅用于 `GET /v1/privacy/selfcheck` 报告的缓存目录。缺省**从数据目录派生**
+  （`BGV_DATA_DIR` 或 Windows `%LOCALAPPDATA%\BrowseGuardVid`）下的 `cache/`——不再另起
+  `%LOCALAPPDATA%\BGV` 这个第二名字，`BGV_DATA_DIR` 一改两处一起走。
+  代价：非 Windows 不再读 `$XDG_CACHE_HOME`（这条路径当前没有任何写入方，见 PRD FR-ST-02）。
   当前引擎不写入缓存，故 `cacheSizeBytes` 通常为 0。
+- `BGV_DATA_DIR`：引擎数据根（Windows 缺省 `%LOCALAPPDATA%\BrowseGuardVid`），装 `tasks.db`
+  与派生的 `cache/`。**桌面启动器的 `config.json` / `engine.log` 不在这个根里**——那是
+  `launcher.data_dir()`（exe 同目录 / `desktop/`）的便携设计，两个根分工明确。
+  别把它「修」成一个根，分工与代价见 `../docs/PROJECT_STRUCTURE.md` §6。
 - `BGV_LISTEN_HOST` / `BGV_LISTEN_PORT`：引擎**实际绑定**的监听地址，由 M15 桌面启动器
   （或运维脚本）随 `--host` / `--port` 一起注入；`GET /v1/privacy/selfcheck` 的
   `listenAddress` 按请求实时回显这两个值，不再是硬编码 `127.0.0.1:8730`。

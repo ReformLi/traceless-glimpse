@@ -79,6 +79,25 @@ def data_dir() -> Path:
 
 LOG_PATH = data_dir() / "engine.log"
 
+
+def rotate_log() -> None:
+    """启动时把上一轮 ``engine.log`` 覆盖式轮转成 ``engine.log.1``。
+
+    不再无限追加：这是个隐私工具，日志跨运行累积等于把用户看过什么长期留在盘上，
+    而 engine.log 里就有任务来源域名。也不做纯截断——上一次崩溃的现场往往正是
+    这一次起不来时唯一要看的东西，所以留 1 份，总量恒定为两个文件。
+
+    轮转失败（文件被占用 / 无权限）不拦启动：调用方随后以 ``"w"`` 打开，
+    降级成原地截断。日志比不上引擎能起来重要。
+    """
+    if not LOG_PATH.exists():
+        return
+    backup = LOG_PATH.with_name(LOG_PATH.name + ".1")
+    try:
+        os.replace(LOG_PATH, backup)
+    except OSError as exc:
+        log(f"engine.log 轮转失败，本次降级为原地截断: {exc!r}")
+
 APP_NAME = "无痕掠影 · 本地引擎"
 
 # Windows 通知来源栏（气泡左上角）显示的应用名。
@@ -571,9 +590,11 @@ class EngineProcess:
     def discover_server_pid(self) -> int | None:
         """从 engine.log 抓 ``Started server process [NNNN]``，只认**本次运行**写出的。
 
-        engine.log 是跨运行累积的：取全文件最后一个 PID，会在本次启动还没打出该行
-        时拿到上一轮的旧 PID，旧 PID 被 Windows 回收复用后补杀会打到无关进程
-        （封板审计·误杀）。所以只扫 :meth:`start` 记下的日志起点之后的内容。
+        :func:`rotate_log` 之后 engine.log 通常只含本次运行，但偏移量护栏照旧保留：
+        旧 PID 被 Windows 回收复用后补杀会打到无关进程（封板审计·误杀），这道护栏
+        成本为零，不该因为轮转看起来多余就拆掉——轮转失败会降级成原地截断，
+        而同一进程内二次 :meth:`start`（GUI 重启引擎）也会重写同一个文件。
+        所以只扫 :meth:`start` 记下的日志起点之后的内容。
         """
         if self._log_offset is None:
             return None
@@ -622,7 +643,8 @@ class EngineProcess:
             env.update(extra_env)
 
         self.active_port = use_port
-        self.log_handle = open(LOG_PATH, "a", encoding="utf-8", errors="replace")
+        rotate_log()
+        self.log_handle = open(LOG_PATH, "w", encoding="utf-8", errors="replace")
         self.log_handle.write(
             f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} "
             f"{APP_NAME} start (host={use_host} port={use_port} mode=real) =====\n"

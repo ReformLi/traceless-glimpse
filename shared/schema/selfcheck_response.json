@@ -1,0 +1,55 @@
+{
+    "type": "object",
+    "required": [
+        "listenAddress",
+        "tlsEnabled",
+        "authEnabled",
+        "activeProxyIds",
+        "cookiePolicyDefault",
+        "outputDirAllowlist",
+        "cacheDir",
+        "cacheTtlHours",
+        "cacheSizeBytes"
+    ],
+    "properties": {
+        "listenAddress": {
+            "type": "string"
+        },
+        "tlsEnabled": {
+            "type": "boolean"
+        },
+        "authEnabled": {
+            "type": "boolean"
+        },
+        "activeProxyIds": {
+            "type": "array"
+        },
+        "cookiePolicyDefault": {
+            "type": "string",
+            "enum": [
+                "none",
+                "lazy",
+                "explicit"
+            ]
+        },
+        "outputDirAllowlist": {
+            "type": "array"
+        },
+        "cacheDir": {
+            "type": "string"
+        },
+        "cacheTtlHours": {
+            "type": "integer"
+        },
+        "cacheSizeBytes": {
+            "type": "integer"
+        },
+        "lastCleanupAt": {
+            "type": "string",
+            "x-nullable": true
+        },
+        "dependencyVersions": {
+            "type": "object"
+        }
+    }
+}

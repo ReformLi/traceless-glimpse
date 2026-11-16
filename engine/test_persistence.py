@@ -381,3 +381,125 @@ def test_get_store_uses_data_dir_and_reset(monkeypatch, tmp_path):
         assert persistence.get_store() is store
     finally:
         persistence.reset_store()
+
+
+# ---------------------------------------------------------------------------
+# 保留期清理（P1-6）：tasks.db 不能只增不减
+# ---------------------------------------------------------------------------
+
+
+def _sweep_store(tmp_path) -> persistence.TaskStore:
+    return persistence.TaskStore(tmp_path / "tasks.db")
+
+
+def test_sweep_keeps_newest_terminal_rows_and_reports_count(tmp_path):
+    store = _sweep_store(tmp_path)
+    try:
+        for index in range(5):
+            store.upsert(
+                _task(
+                    id=f"task-{index}",
+                    status=TaskStatus.DONE,
+                    updatedAt=f"2026-11-0{index + 1}T00:00:00Z",
+                )
+            )
+        assert store.sweep_old_tasks(retain=2) == 3
+        kept = sorted(task.id for task in store.load())
+        assert kept == ["task-3", "task-4"]
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        TaskStatus.QUEUED,
+        TaskStatus.AWAITING_SELECTION,
+        TaskStatus.SNIFFING,
+        TaskStatus.DOWNLOADING,
+        TaskStatus.MERGING,
+        TaskStatus.POST_PROCESSING,
+    ],
+)
+def test_sweep_never_touches_non_terminal_states(tmp_path, status):
+    """非终态一条都不许删——queued / awaiting_selection 是 recover_restart 明确
+    保留的可续跑态，活动态则可能正被上一轮运行留在库里等恢复。"""
+    store = _sweep_store(tmp_path)
+    try:
+        store.upsert(_task(id="live", status=status, updatedAt="2020-01-01T00:00:00Z"))
+        for index in range(3):
+            store.upsert(
+                _task(
+                    id=f"old-{index}",
+                    status=TaskStatus.DONE,
+                    updatedAt=f"2020-01-0{index + 2}T00:00:00Z",
+                )
+            )
+        assert store.sweep_old_tasks(retain=0) == 3
+        assert [task.id for task in store.load()] == ["live"]
+    finally:
+        store.close()
+
+
+def test_sweep_covers_all_three_terminal_states(tmp_path):
+    store = _sweep_store(tmp_path)
+    try:
+        for index, status in enumerate([TaskStatus.DONE, TaskStatus.FAILED, TaskStatus.CANCELLED]):
+            store.upsert(
+                _task(id=f"t-{status.value}", status=status, updatedAt=f"2026-01-0{index + 1}T00:00:00Z")
+            )
+        assert store.sweep_old_tasks(retain=1) == 2
+        assert [task.id for task in store.load()] == ["t-cancelled"]
+    finally:
+        store.close()
+
+
+def test_sweep_is_noop_when_under_the_retention_limit(tmp_path):
+    store = _sweep_store(tmp_path)
+    try:
+        store.upsert(_task(id="only", status=TaskStatus.DONE))
+        assert store.sweep_old_tasks() == 0
+        assert [task.id for task in store.load()] == ["only"]
+    finally:
+        store.close()
+
+
+def test_sweep_retains_output_path_of_surviving_rows(tmp_path):
+    """清理只删行、不碰产物：留下来的行必须连 outputPath 一起完好。"""
+    store = _sweep_store(tmp_path)
+    try:
+        store.upsert(
+            _task(id="keep", status=TaskStatus.DONE, outputPath="/videos/keep.mp4")
+        )
+        store.upsert(
+            _task(
+                id="drop",
+                status=TaskStatus.DONE,
+                outputPath="/videos/drop.mp4",
+                updatedAt="2020-01-01T00:00:00Z",
+            )
+        )
+        assert store.sweep_old_tasks(retain=1) == 1
+        kept = {task.id: task for task in store.load()}
+        assert kept["keep"].outputPath == "/videos/keep.mp4"
+    finally:
+        store.close()
+
+
+def test_default_retention_bound_matches_the_constant(tmp_path):
+    store = _sweep_store(tmp_path)
+    try:
+        total = persistence.RETAIN_TERMINAL_TASKS + 5
+        for index in range(total):
+            store.upsert(
+                _task(
+                    id=f"task-{index:04d}",
+                    status=TaskStatus.DONE,
+                    # 定宽 UTC 时间戳：字典序即时序，index 越大越新
+                    updatedAt=f"2026-01-01T00:{index // 60:02d}:{index % 60:02d}Z",
+                )
+            )
+        assert store.sweep_old_tasks() == 5
+        assert len(store.load()) == persistence.RETAIN_TERMINAL_TASKS
+    finally:
+        store.close()

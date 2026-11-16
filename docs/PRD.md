@@ -144,7 +144,9 @@ com.hpu.browseguard
 
 **直链强制单连接顺序下载**：非 HLS、非分片的直链路径禁止多线程 Range 并发；`Range` 只用于断点续传。HLS 分片路径才走上面的并发配置。分离音视频轨时**每条流各 N**（默认 3+3），不把 N 平摊。该字段只活在单次下载的运行态里，**不入库**。
 
-**引擎重启后的实际行为（M25 口径修正）**：正在下载的任务**不会自动续跑**。`TaskStore.recover_restart()`（`engine/persistence.py:230`）把 `sniffing` / `downloading` / `merging` / `post_processing` 四个活动态一律置 `failed`，错误为 `UNKNOWN` + `detail{reason: engine_restart}`；`queued` 与 `awaiting_selection` 原样保留。已落盘的 `.part` 不被删除，所以 FR-DL-04 的断点续传仍然成立——但它要靠**用户重新发起同一条下载**来命中残留，不是引擎自己接上。原文「按默认 3 续跑」是错的，已删除。
+**引擎重启后的实际行为（M25 口径修正）**：正在下载的任务**不会自动续跑**。`TaskStore.recover_restart()`（`engine/persistence.py:236`）把 `sniffing` / `downloading` / `merging` / `post_processing` 四个活动态一律置 `failed`，错误为 `UNKNOWN` + `detail{reason: engine_restart}`；`queued` 与 `awaiting_selection` 原样保留。已落盘的 `.part` 不被删除，所以 FR-DL-04 的断点续传仍然成立——但它要靠**用户重新发起同一条下载**来命中残留，不是引擎自己接上。原文「按默认 3 续跑」是错的，已删除。
+
+**任务保留期（P1-6）**：`tasks.db` 原先只增不减——引擎侧没有任何删除出口（无 `DELETE /v1/tasks/{id}`，`TaskStore` 也只有整表 `clear()`）。现在启动时先跑 `TaskStore.sweep_old_tasks()`（`engine/persistence.py:284`）再 `_restore_state()`：按 `updatedAt` 倒序只保留最近 `RETAIN_TERMINAL_TASKS = 100` 条**终态**行（`done` / `failed` / `cancelled`），给库一个硬上界。`queued` 与 `awaiting_selection` 是 `recover_restart` 明确保留的可续跑态，一条都不扫。**只删库里的行，绝不碰产物文件**——`output_path` 指向的视频是用户的东西，保留期到了不代表可以替他决定删片；删除条数写一行 INFO 日志，不做静默清理。顺序必须在 `_restore_state()` 之前，否则内存 `TASKS` 会攥着已删的行、下一次 `upsert` 又把它写回库。
 
 **边界说明**：并发数仅使行为落在正常播放器区间，不改变通信可见性。目标地址、请求头、连接数上限与明文 HTTP 的事实一概不变——本项不提供、也不宣称任何「防检测 / 防追踪」能力，不新增相关文案，也不引入限速开关。
 
@@ -205,8 +207,8 @@ com.hpu.browseguard
 | 编号       | 需求                                     | 优先级 |
 | -------- | -------------------------------------- | --- |
 | FR-ST-01 | 任务记录保存在本地数据库，包含任务参数、结果、错误码，不含媒体内容      | P0  |
-| FR-ST-02 | **本期未实现**。原要求「缓存按 SHA-256 与任务 ID 复用，TTL 默认 48 小时，可配置」；引擎当前没有缓存层——`cache_dir()`（`engine/services/environment.py:31`）全仓只被隐私自检读一次，没有任何写入方，因此不存在可复用、可过期的缓存。`selfcheck` 仍按协议返回 `cacheTtlHours: 48`，那是**目标态常量而非生效配置**；`cacheSizeBytes` 恒为 0、`lastCleanupAt` 恒为 `null` | P1（目标态） |
-| FR-ST-03 | 提供"一键清除痕迹"：删除隔离上下文、缓存、临时文件、日志，保留用户媒体文件（**封板裁决**：私有目录连文件一并删除；外部公共目录只删记录、保留文件）。**未达成「一键」，现状是三个分散动作**：① Android「清空历史」（`HistoryViewModel.clearAll` → `RoomHistoryRepository.deleteAll:251`）删全部记录 + 私有沙盒产物，SAF 公共目录产物按封板裁决保留；② Android「清除 Cookie」（`SettingsScreen:169` → `CookieVault.clearAll`）；③ 冷启动孤儿清扫（`sweepOrphans`）物理删沙盒内无主 `.part` / 产物。**未被任何一键动作覆盖的三项**：隔离上下文（引擎侧是任务结束时 `context.close()`，不由清除按钮触发）、缓存（无缓存层，见 FR-ST-02）、日志（Android 审计只进 logcat 无文件；引擎 `engine.log` 在桌面端，无清除入口）。引擎侧无对应端点，桌面端无入口 | P0（**未实现**） |
+| FR-ST-02 | **本期未实现**。原要求「缓存按 SHA-256 与任务 ID 复用，TTL 默认 48 小时，可配置」；引擎当前没有缓存层——`cache_dir()`（`engine/services/environment.py:32`）全仓只被隐私自检读一次，没有任何写入方，因此不存在可复用、可过期的缓存。`selfcheck` 仍按协议返回 `cacheTtlHours: 48`，那是**目标态常量而非生效配置**；`cacheSizeBytes` 恒为 0、`lastCleanupAt` 恒为 `null` | P1（目标态） |
+| FR-ST-03 | 提供"一键清除痕迹"：删除隔离上下文、缓存、临时文件、日志，保留用户媒体文件（**封板裁决**：私有目录连文件一并删除；外部公共目录只删记录、保留文件）。**未达成「一键」，现状是三个分散动作**：① Android「清空历史」（`HistoryViewModel.clearAll` → `RoomHistoryRepository.deleteAll:251`）删全部记录 + 私有沙盒产物，SAF 公共目录产物按封板裁决保留；② Android「清除 Cookie」（`SettingsScreen:169` → `CookieVault.clearAll`）；③ 冷启动孤儿清扫（`sweepOrphans`）物理删沙盒内无主 `.part` / 产物。**未被任何一键动作覆盖的三项**：隔离上下文（引擎侧是任务结束时 `context.close()`，不由清除按钮触发）、缓存（无缓存层，见 FR-ST-02）、日志（Android 审计只进 logcat 无文件；引擎 `engine.log` 在桌面端，**无用户可见的清除入口**，但 P1-7 起每次启动覆盖式轮转、只留 `engine.log` + `engine.log.1` 两代，`desktop/launcher.py:83` 的 `rotate_log()`，总量有界不再跨运行无限累积）。引擎侧无对应端点，桌面端无入口 | P0（**未实现**） |
 | FR-ST-04 | 媒体库支持按平台、日期、标签浏览与本地搜索                  | P1  |
 
 ### 6.8 日志与审计（FR-LOG）

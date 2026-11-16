@@ -4,6 +4,7 @@ from __future__ import annotations
 import sys
 
 import main
+import persistence
 from services import environment
 
 REQUIRED_KEYS = {
@@ -79,6 +80,33 @@ def test_selfcheck_missing_cache_dir_counts_zero(client, monkeypatch, tmp_path):
     monkeypatch.setenv("BGV_CACHE_DIR", str(tmp_path / "does-not-exist"))
     payload = client.get("/v1/privacy/selfcheck").json()
     assert payload["cacheSizeBytes"] == 0
+
+
+def test_default_cache_dir_derives_from_the_single_data_root(monkeypatch, tmp_path):
+    """P1-8：缓存根必须从数据目录派生，不许再自己起一个应用文件夹名。
+
+    旧实现在 Windows 上返回 ``%LOCALAPPDATA%\\BGV\\cache``，而 tasks.db 落在
+    ``%LOCALAPPDATA%\\BrowseGuardVid``——同一个引擎占两个不同名的目录。
+    这条钉子钉住「``BGV_DATA_DIR`` 一改，两处一起走」。
+    """
+    root = tmp_path / "one-root"
+    monkeypatch.setenv("BGV_DATA_DIR", str(root))
+    monkeypatch.delenv("BGV_CACHE_DIR", raising=False)
+
+    assert environment.cache_dir() == root / "cache"
+    assert persistence.resolve_data_dir() == root
+
+
+def test_cache_dir_never_introduces_a_second_app_folder_name(monkeypatch, tmp_path):
+    """未设 ``BGV_DATA_DIR`` 时也不许冒出 ``BGV`` 这个第二名字。"""
+    monkeypatch.delenv("BGV_DATA_DIR", raising=False)
+    monkeypatch.delenv("BGV_CACHE_DIR", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+
+    cache = environment.cache_dir()
+    data = persistence.resolve_data_dir()
+    assert cache == data / "cache"
+    assert "BGV" not in cache.parts
 
 
 def test_ffmpeg_falls_back_when_missing(client, monkeypatch):

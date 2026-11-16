@@ -46,19 +46,25 @@ from models import (
     DownloadRequest,
     DrmSystem,
     ErrorCode,
+    ErrorEnvelope,
     ErrorPayload,
     EstimatedQuality,
     FormatInfo,
     FormatSelector,
     FormatSource,
+    FormatsResponse,
+    HealthResponse,
     MediaStreamType,
     PostAction,
     PostActionType,
     Progress,
     Resolution,
+    SelfcheckResponse,
     SniffResult,
+    SniffResultsResponse,
     Task,
     TaskCreateRequest,
+    TaskListResponse,
     TaskMode,
     TaskStatus,
     error_payload,
@@ -808,7 +814,7 @@ def _error_response(status_code: int, payload: ErrorPayload) -> JSONResponse:
     """错误响应统一封装。exclude_none 使 §9.4 逐字匹配（无 detail 键）。"""
     return JSONResponse(
         status_code=status_code,
-        content={"error": payload.model_dump(mode="json", exclude_none=True)},
+        content=ErrorEnvelope(error=payload).model_dump(mode="json", exclude_none=True),
         headers=PROTOCOL_HEADERS,
     )
 
@@ -1186,6 +1192,9 @@ async def _lifespan(_: FastAPI):
     # Taskkill / 断电不会执行 finally：上次进程留在 %TEMP% 的 Cookie 明文副本，
     # 必须在引擎起来之前扫干净（封板审计里最高的一条隐私风险）。
     sweep_stale_cookie_files()
+    # 保留期清理必须在 _restore_state 之前：先删库里的超额终态行，再载回内存，
+    # 顺序反了 TASKS 就会攥着已删的行，下一次 upsert 又把它写回库。
+    get_store().sweep_old_tasks()
     _restore_state()
     await WORKER.start()
     if ENGINE_MODE == "real":
@@ -1272,18 +1281,18 @@ def health(request: Request):
 
     **响应体一个字段都不能加**：手机端 `BgvJson` 严格模式下多一个未知字段就会
     整条解析失败，心跳直接变红。联机设备另开只读端点 `/v1/peers`。
+    出口经 `HealthResponse` 模型（P2-12）：这条约束不再只写在注释里，
+    多一个键或少一个键都会在这里当场抛，而不是等客户端解析失败。
     """
     # 心跳同时兼任「设备在线登记」：手机端每 5s 打一次，桌面端据此数设备。
     _record_peer(_client_address(request))
-    return JSONResponse(
-        content={
-            "status": "ok",
-            "version": ENGINE_VERSION,
-            "protocolVersion": PROTOCOL_VERSION,
-            "uptimeSeconds": int(time.time() - START_TIME),
-        },
-        headers=PROTOCOL_HEADERS,
+    body = HealthResponse(
+        status="ok",
+        version=ENGINE_VERSION,
+        protocolVersion=PROTOCOL_VERSION,
+        uptimeSeconds=int(time.time() - START_TIME),
     )
+    return JSONResponse(content=body.model_dump(mode="json"), headers=PROTOCOL_HEADERS)
 
 
 @app.get("/v1/peers")
@@ -1335,13 +1344,13 @@ def privacy_selfcheck():
 
     不发起网络请求，不读取 Cookie 内容；`lastCleanupAt` 暂为 null（尚无缓存清理子系统）。
     """
-    return JSONResponse(
-        content=environment_service.selfcheck_payload(
+    body = SelfcheckResponse(
+        **environment_service.selfcheck_payload(
             output_dir_allowlist=OUTPUT_DIR_ALLOWLIST,
             cookie_policy_default=CookiePolicy.LAZY.value,
-        ),
-        headers=PROTOCOL_HEADERS,
+        )
     )
+    return JSONResponse(content=body.model_dump(mode="json"), headers=PROTOCOL_HEADERS)
 
 
 @app.get("/v1/_debug/download-counter")
@@ -1400,11 +1409,11 @@ def create_task(req: TaskCreateRequest, request: Request):
 @app.get("/v1/tasks")
 def list_tasks(limit: int = Query(default=50, ge=1, le=200), cursor: str | None = None):
     """§2.5：limit 默认 50、上限 200（越界由 RequestValidationError handler → 422）。"""
-    items = [record.task.model_dump(mode="json") for record in TASKS.values()]
-    return JSONResponse(
-        content={"items": items[:limit], "nextCursor": None},
-        headers=PROTOCOL_HEADERS,
+    body = TaskListResponse(
+        items=[record.task for record in TASKS.values()][:limit],
+        nextCursor=None,
     )
+    return JSONResponse(content=body.model_dump(mode="json"), headers=PROTOCOL_HEADERS)
 
 
 @app.get("/v1/tasks/{task_id}")
@@ -1420,11 +1429,8 @@ def get_task(task_id: str):
 @app.get("/v1/tasks/{task_id}/sniff-results")
 def list_sniff_results(task_id: str):
     record = _get_record_or_404(task_id)
-    sniff_items = [] if record.sniff is None else [record.sniff.model_dump(mode="json")]
-    return JSONResponse(
-        content={"items": sniff_items},
-        headers=PROTOCOL_HEADERS,
-    )
+    body = SniffResultsResponse(items=[] if record.sniff is None else [record.sniff])
+    return JSONResponse(content=body.model_dump(mode="json"), headers=PROTOCOL_HEADERS)
 
 
 @app.get("/v1/tasks/{task_id}/formats")
@@ -1435,13 +1441,8 @@ def list_formats(task_id: str):
         raise TaskStateConflictError()
     # real 模式：yt-dlp 真实格式表；stub 模式：fixture
     formats = (record.formats or []) if ENGINE_MODE == "real" else _formats_for(task_id)
-    return JSONResponse(
-        content={
-            "taskId": task_id,
-            "items": [f.model_dump(mode="json") for f in formats],
-        },
-        headers=PROTOCOL_HEADERS,
-    )
+    body = FormatsResponse(taskId=task_id, items=formats)
+    return JSONResponse(content=body.model_dump(mode="json"), headers=PROTOCOL_HEADERS)
 
 
 @app.post("/v1/tasks/{task_id}/download")

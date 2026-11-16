@@ -3,6 +3,24 @@
 记录 `docs/PROTOCOL.md` 正文之外的**增量裁决**。协议正文仍以 `docs/PROTOCOL.md` v0.2 为准，
 本文件不改动正文；条目最终是否并入正式协议版本，由下一版协议评审时确认。
 
+## 封板后裁决（2026-11-16）：契约对账从 6 个模型覆盖到 14 个
+
+来源：封板体检 P2-12。**wire format 一个字节都没变**，补的是「谁在按合同发言」这件事。
+
+- 原先只有 `task` / `sniff_result` / `format_info` / `format_selector` / `post_action` /
+  `error_payload` 六个模型进对账；两个请求体（`task_create_request` / `download_request`）
+  与所有响应（`health_response` / `selfcheck_response` / 四个信封）在 `:shared` 里有
+  `@Serializable` 模型，引擎侧却是 `main.py` 手搓 dict——合同只有客户端一边签字，
+  引擎少写一个键、改一个类型，没有任何东西会失败。
+- 引擎侧按 Kotlin 模型逐字段建了对应的 Pydantic 模型并改端点经模型序列化，
+  两侧各导出 14 份 schema，`scripts/check_schema.py` 14/14 五类全等、`x-nullable` 25/25。
+- `required` 的分布照客户端对齐：`SelfcheckResponse.activeProxyIds` / `outputDirAllowlist`、
+  三个响应信封的 `items` 在 Kotlin 侧都没有默认值，引擎侧也不给默认值。
+- 唯一需要手写协议形状的是 `DownloadRequest.hlsConcurrency`：引擎运行期刻意用 `Any` 承接
+  `"abc"` / `0` / `9`，让它们走到同一个校验入口拿到同一句 422 文案，Pydantic 因此推不出类型；
+  协议上的形状（可空整数）由 `Field(json_schema_extra=...)` 显式声明，导出器原样采信。
+- 三处模型清单（引擎导出器、`:shared` 导出器、对账脚本）由 `engine/test_schema_parity.py` 钉住同步。
+
 ## 封板裁决（2026-11-08）：删除 `Task.proxyId` / `TaskCreateRequest.proxyId`
 
 来源：封板全量审计——`proxyId` 入协议以来只被 `main.py` 原样回显，没有任何真实

@@ -1,0 +1,15 @@
+{
+  "type": "object",
+  "required": [
+    "items"
+  ],
+  "properties": {
+    "items": {
+      "type": "array"
+    },
+    "nextCursor": {
+      "type": "string",
+      "x-nullable": true
+    }
+  }
+}

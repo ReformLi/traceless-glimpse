@@ -101,6 +101,24 @@ TracelessGlimpse/
 
 * **`build/`** — 编译产物。Gradle 和 Python 的编译缓存及打包生成的临时文件，**切勿提交至 Git**。
 
+### 💾 6. 运行时数据落在哪（两个根，分工明确，不是遗漏）
+
+设备上会出现两个数据根目录。这是**刻意的分工**，不是没归一干净——P1-8 修掉的是引擎
+自己内部同时用 `BrowseGuardVid` 和 `BGV` 两个不同名目录那件事，那才是瑕疵。
+
+| 根 | 谁写 | 装什么 | 覆盖口 |
+| --- | --- | --- | --- |
+| `%LOCALAPPDATA%\BrowseGuardVid` | 引擎进程（`persistence.resolve_data_dir()`） | `tasks.db`（任务持久化，含保留期清理）、`cache/`（派生子目录，当前无写入方） | `BGV_DATA_DIR` |
+| exe 同目录（打包）/ `desktop/`（源码） | 桌面启动器（`launcher.data_dir()`） | `config.json`（端口、输出白名单、退出行为等 GUI 设置）、`engine.log` + `engine.log.1` | `BGV_DESKTOP_DATA_DIR` |
+
+**为什么不合并成一个**：启动器那一份是 M15 的便携设计——把整个文件夹拷到另一台机器
+或 U 盘，GUI 设置跟着走；并进 `%LOCALAPPDATA%` 就丢了这条性质，还要给老用户的
+`config.json` 做一次性迁移，迁移漏了就是设置变孤儿。两份装的东西也不重叠：
+一边是任务库，一边是 GUI 设置与日志。
+
+**代价（如实登记）**：卸载/清理时要删两处才算干净；exe 若装在 `Program Files` 这类
+不可写目录，启动器那份会写不进去（`rotate_log()` 对此降级为原地截断，不拦启动）。
+
 ***
 
 

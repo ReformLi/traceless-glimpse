@@ -90,6 +90,11 @@ engine\.venv\Scripts\python.exe desktop\build_exe.py --icon-only   # 只重新�
 位置：源码态是 `desktop/config.json`；打包态是 **exe 同目录**。原子写入，文件损坏时自动备份为
 `config.json.bak` 后回落默认值。
 
+这个目录（`launcher.data_dir()`，可用 `BGV_DESKTOP_DATA_DIR` 覆盖）同时装 `engine.log` 与
+轮转出的 `engine.log.1`。**它与引擎自己的数据根 `%LOCALAPPDATA%\BrowseGuardVid`（`tasks.db`）
+是两个不同的目录，这是刻意的便携设计，不是没归一干净**——拷贝整个文件夹 GUI 设置就跟着走。
+分工与代价见 `../docs/PROJECT_STRUCTURE.md` §6，别再把它「修」成一个根。
+
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `host` | `0.0.0.0` | `0.0.0.0（局域网）` / `127.0.0.1（仅本机）` |

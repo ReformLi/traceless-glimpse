@@ -24,6 +24,14 @@ MODELS = [
     "format_selector",
     "post_action",
     "error_payload",
+    "task_create_request",
+    "download_request",
+    "health_response",
+    "selfcheck_response",
+    "sniff_results_response",
+    "formats_response",
+    "task_list_response",
+    "error_envelope",
 ]
 
 REPO_ROOT = Path(__file__).resolve().parent.parent

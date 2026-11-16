@@ -306,8 +306,11 @@ def error_payload(
 
 
 # ---------------------------------------------------------------------------
-# 引擎私有请求模型（不导出 schema，不属于协议合同）
+# 请求模型（§6.2 / §6.4）
 # ---------------------------------------------------------------------------
+# 这一段原先标着「引擎私有、不属于协议合同」，是失真的：这两个请求体在
+# PROTOCOL §6.2 / §6.4 有正式定义，Android 的 :shared 里也有同名 @Serializable
+# 模型，两端都在按它发言。P2-12 起它们与下面的响应模型一起进 schema 对账。
 
 
 class TaskCreateRequest(StrictModel):
@@ -334,4 +337,78 @@ class DownloadRequest(StrictModel):
     # services.hls_concurrency.resolve 校验——这里用 Any 承接，是为了让
     # "abc" / 0 / 9 都走到同一个校验入口、拿到同一句 422 文案，而不是先被
     # Pydantic 用通用「请求参数不合法」拦在门外。省略 = None = 交引擎回落。
-    hlsConcurrency: Optional[Any] = None
+    # 运行期类型是 Any，但**协议上的形状是可空整数**（Kotlin 侧 hlsConcurrency: Int?），
+    # 所以用 json_schema_extra 把这条事实写给导出器——否则 schema 里它会退化成
+    # 不可空的 object，与 :shared 对账当场判失败。
+    hlsConcurrency: Optional[Any] = Field(
+        default=None,
+        json_schema_extra={"type": "integer", "x-nullable": True},
+    )
+
+
+# ---------------------------------------------------------------------------
+# 响应模型与信封（§6.6 / §6.5 / §2.2 / §6.3）
+# ---------------------------------------------------------------------------
+# P2-12 前这些 payload 全是 main.py 里手搓的 dict：客户端按 :shared 的
+# @Serializable 模型解析，引擎侧却没有任何模型，等于合同只有一边签字——
+# 少写一个键、改一个类型都不会有任何东西失败。建模之后两端都能进
+# scripts/check_schema.py 对账，且端点改为经模型序列化，漂移会在启动时就炸。
+
+
+class HealthResponse(StrictModel):
+    """GET /v1/health 响应（§6.6）。"""
+
+    status: str
+    version: str
+    protocolVersion: str
+    uptimeSeconds: int
+
+
+class SelfcheckResponse(StrictModel):
+    """GET /v1/privacy/selfcheck 响应（§6.5）。
+
+    `cacheTtlHours` 恒为目标态常量、`cacheSizeBytes` 恒 0、`lastCleanupAt` 恒 null
+    ——引擎当前没有缓存层，实际口径见 PROTOCOL §6.5 的三字段表与 PRD FR-ST-02。
+
+    哪些字段带默认值是合同的一部分：Kotlin 侧 `activeProxyIds` / `outputDirAllowlist`
+    没有默认值（必填键），只有 `dependencyVersions` 与 `lastCleanupAt` 可省略，
+    这里的默认值分布照它对齐，`scripts/check_schema.py` 按 required 集合对账。
+    """
+
+    listenAddress: str
+    tlsEnabled: bool
+    authEnabled: bool
+    activeProxyIds: list[str]
+    cookiePolicyDefault: CookiePolicy
+    outputDirAllowlist: list[str]
+    cacheDir: str
+    cacheTtlHours: int
+    cacheSizeBytes: int
+    lastCleanupAt: Optional[str] = None
+    dependencyVersions: dict[str, str] = Field(default_factory=dict)
+
+
+class SniffResultsResponse(StrictModel):
+    """GET /v1/tasks/{id}/sniff-results 响应（§6.3）。只回 items，不带 taskId。"""
+
+    items: list[SniffResult]
+
+
+class FormatsResponse(StrictModel):
+    """GET /v1/tasks/{id}/formats 响应（§6.3）。比 sniff-results 多一个 taskId。"""
+
+    taskId: str
+    items: list[FormatInfo]
+
+
+class TaskListResponse(StrictModel):
+    """GET /v1/tasks 响应（§2.5）。游标耗尽时 nextCursor 为 null。"""
+
+    items: list[Task]
+    nextCursor: Optional[str] = None
+
+
+class ErrorEnvelope(StrictModel):
+    """失败响应（§2.2）：4xx/5xx + {"error": ErrorPayload}。"""
+
+    error: ErrorPayload

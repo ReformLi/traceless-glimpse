@@ -37,6 +37,12 @@ RECOVER_FAILED_STATES = {
     TaskStatus.POST_PROCESSING,
 }
 
+# 保留期清理只碰终态：queued / awaiting_selection 是 recover_restart 明确保留的
+# 可续跑态，扫掉等于把用户还没做完的活悄悄扔掉。
+SWEEPABLE_STATES = (TaskStatus.DONE, TaskStatus.FAILED, TaskStatus.CANCELLED)
+# 终态行留最近这么多条，给 tasks.db 一个硬上界（按 updatedAt 倒序）。
+RETAIN_TERMINAL_TASKS = 100
+
 _SELECT_COLUMNS = (
     "id, status, sourceUrl, mode, cookiePolicy, outputDir, format_selector, "
     "createdAt, updatedAt, error, output_path, naming_template, post_actions"
@@ -274,6 +280,33 @@ class TaskStore:
         with self._lock:
             self._conn.execute("DELETE FROM tasks")
             self._conn.commit()
+
+    def sweep_old_tasks(self, retain: int = RETAIN_TERMINAL_TASKS) -> int:
+        """删掉超出保留期的**终态**任务行，返回删除条数。
+
+        只碰 [SWEEPABLE_STATES]（done / failed / cancelled），按 ``updatedAt``
+        倒序留最近 ``retain`` 条，所以 tasks.db 有硬上界而不是只增不减。
+        ``updatedAt`` 是定宽 UTC（``%Y-%m-%dT%H:%M:%SZ``），字典序即时序；
+        同秒的行用 rowid 兜底，保证「留哪几条」是确定的。
+
+        **只删库里的行，绝不碰产物文件**：``output_path`` 指向的视频是用户的东西，
+        保留期到了不代表可以替他决定删片。删除条数写一行日志，不做静默清理。
+        """
+        keep = max(0, retain)
+        placeholders = ", ".join("?" for _ in SWEEPABLE_STATES)
+        values = [state.value for state in SWEEPABLE_STATES]
+        with self._lock:
+            cursor = self._conn.execute(
+                f"DELETE FROM tasks WHERE status IN ({placeholders}) AND id NOT IN ("
+                f"SELECT id FROM tasks WHERE status IN ({placeholders}) "
+                f"ORDER BY updatedAt DESC, rowid DESC LIMIT ?)",
+                [*values, *values, keep],
+            )
+            self._conn.commit()
+            deleted = cursor.rowcount
+        if deleted > 0:
+            logger.info("retention sweep removed %d terminal task row(s), kept %d", deleted, keep)
+        return deleted
 
     def close(self) -> None:
         with self._lock:

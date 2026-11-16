@@ -480,7 +480,7 @@
   "activeProxyIds": [],
   "cookiePolicyDefault": "lazy",
   "outputDirAllowlist": ["/home/user/Videos/BGV"],
-  "cacheDir": "/home/user/.cache/bgv",
+  "cacheDir": "/home/user/BrowseGuardVid/cache",
   "cacheTtlHours": 48,
   "cacheSizeBytes": 0,
   "lastCleanupAt": null,
@@ -496,8 +496,9 @@
 
 | 字段 | 实现事实 |
 | --- | --- |
-| `listenAddress` | 引擎自身缺省 `127.0.0.1:8730`（`environment.py:21`）。**桌面启动器会覆盖成 `0.0.0.0`**（`launcher.py:70` 的 `HOST` → `:619` 注入 `BGV_LISTEN_HOST`），此端点回显的是本次真实绑定，所以经启动器起来时这里就是 `0.0.0.0:8730`——与 PRD FR-SEC-05「无入站鉴权、仅限可信家庭局域网」是同一件事 |
-| `cacheTtlHours` | 恒为常量 `48`（`environment.py:139`）。**引擎当前没有缓存层**，这个数不是生效配置而是目标态；`cache_dir()` 全仓只被本端点读取，无任何写入方 |
+| `listenAddress` | 引擎自身缺省 `127.0.0.1:8730`（`environment.py:22`）。**桌面启动器会覆盖成 `0.0.0.0`**（`launcher.py:70` 的 `HOST` → `:640` 注入 `BGV_LISTEN_HOST`），此端点回显的是本次真实绑定，所以经启动器起来时这里就是 `0.0.0.0:8730`——与 PRD FR-SEC-05「无入站鉴权、仅限可信家庭局域网」是同一件事 |
+| `cacheDir` | 缺省**从数据目录派生**：`<BGV_DATA_DIR 或 %LOCALAPPDATA%\BrowseGuardVid>/cache`（`environment.py:32`）。P1-8 前这里是独立的 `%LOCALAPPDATA%\BGV\cache`，与 `tasks.db` 的根目录不同名，同一个引擎在用户机器上占两个目录；现已归一到 `persistence.resolve_data_dir()` 这一个权威来源。`BGV_CACHE_DIR` 仍是显式覆盖口 |
+| `cacheTtlHours` | 恒为常量 `48`（`environment.py:144`）。**引擎当前没有缓存层**，这个数不是生效配置而是目标态；`cache_dir()` 全仓只被本端点读取，无任何写入方 |
 | `cacheSizeBytes` / `lastCleanupAt` | 因上一条，前者恒为 `0`、后者恒为 `null`。示例里写 `null` 而不是时间戳，才是真实响应形状 |
 
 ### 6.6 `GET /v1/health`

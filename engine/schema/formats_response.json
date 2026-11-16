@@ -1,0 +1,15 @@
+{
+  "type": "object",
+  "required": [
+    "taskId",
+    "items"
+  ],
+  "properties": {
+    "taskId": {
+      "type": "string"
+    },
+    "items": {
+      "type": "array"
+    }
+  }
+}

@@ -12,6 +12,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from persistence import resolve_data_dir
 from services import ffmpeg_path as ffmpeg_paths
 
 # 监听地址不再写死：M15 桌面端把 uvicorn 实际绑定的 host/port 通过
@@ -29,16 +30,20 @@ _FFMPEG_VERSION = re.compile(r"ffmpeg version (\S+)", re.IGNORECASE)
 
 
 def cache_dir() -> Path:
+    """缓存根目录。**必须**从数据目录派生，不要另起一个应用文件夹名。
+
+    这里原先在 Windows 上返回 ``%LOCALAPPDATA%\\BGV\\cache``，而 ``tasks.db`` 落在
+    ``%LOCALAPPDATA%\\BrowseGuardVid``——同一个引擎在用户机器上占两个不同名的目录，
+    排查时谁都说不清哪个是我们的。统一到 :func:`persistence.resolve_data_dir`
+    这一个权威来源，``BGV_DATA_DIR`` 一改两处都跟着走。
+
+    代价（已确认可接受）：非 Windows 不再走 ``XDG_CACHE_HOME``。这条路径目前没有
+    任何写入方（见 PRD FR-ST-02），且 ``BGV_CACHE_DIR`` 仍是显式逃生口。
+    """
     override = os.getenv("BGV_CACHE_DIR", "").strip()
     if override:
         return Path(override).expanduser()
-    if os.name == "nt":
-        base = os.getenv("LOCALAPPDATA", "").strip()
-        root = Path(base).expanduser() if base else Path.home() / "AppData" / "Local"
-        return root / "BGV" / "cache"
-    xdg = os.getenv("XDG_CACHE_HOME", "").strip()
-    root = Path(xdg).expanduser() if xdg else Path.home() / ".cache"
-    return root / "bgv"
+    return resolve_data_dir() / "cache"
 
 
 def cache_size_bytes(root: Path) -> int:
