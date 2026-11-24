@@ -1,4 +1,4 @@
-# 无痕掠影 (Traceless Glimpse) 接口协议（PROTOCOL v0.2）
+﻿# 无痕掠影 (Traceless Glimpse) 接口协议（PROTOCOL v0.2）
 
 | 项    | 内容                                    |
 | ---- | ------------------------------------- |
@@ -16,7 +16,7 @@
 > 内置浏览器发现、OkHttp 直连下载、HLS 并发分片、平台 `MediaExtractor`/`MediaMuxer` 转封装（含音频完整性门禁与降级）。
 > 那条路径不构造协议请求体，失败归因也不借用本文件 §5 的错误码。
 > 所以 §3.7 白名单里那行 `remux` 描述的是**引擎**的后处理动作，不是 App 内的转封装；
-> 想知道本机那条链路的合同，读 `../android/README.md` 与 `PRD.md` §6.9。
+> 想知道本机那条链路的合同，读 `../android/README.md` 与 `PRD.md` §6.7。
 
 ---
 
@@ -413,6 +413,7 @@
 | GET    | `/v1/tasks/{id}/formats`       | 可用格式列表         | P0  |
 | POST   | `/v1/tasks/{id}/download`      | 选择格式并开始下载      | P0  |
 | POST   | `/v1/tasks/{id}/cancel`        | 取消任务           | P0  |
+| POST   | `/v1/maintenance/sweep-partials` | 清理下载残片（`.part` / `.ytdl` / HLS 分段 / 引擎中间文件；成品不动）。全量模式供引擎启动时的 7 天自动清扫与桌面端手动「清理下载残片」；定向模式供手机端删「失败/取消/中断」行时按任务族联动。见 §6.9 | P1  |
 | GET    | `/v1/_debug/download-counter`  | **非协议端点**。M0 桩自检遗留，仅 `BGV_ENABLE_DEBUG_ENDPOINTS=1` 时开放，否则 `404`；不参与任何协议流程 | —   |
 | DELETE | `/v1/tasks/{id}`               | 删除任务记录（不删媒体文件）。**未实现**——`engine/main.py` 无 delete 路由，`TaskStore` 也无单条删除方法，`tasks.db` 因此只增不减 | P1（未实现） |
 | GET    | `/v1/tasks/{id}/events`        | SSE 进度推送（可选）。**未实现**，v0.2 仅轮询（见 §11-1） | P1（未实现） |
@@ -505,6 +506,36 @@
 
 ```jsonc
 { "status": "ok", "version": "0.1.0", "protocolVersion": "0.2", "uptimeSeconds": 3600 }
+```
+
+### 6.9 `POST /v1/maintenance/sweep-partials`（封板后新增）
+
+请求（全部字段可选）：
+
+```jsonc
+{
+  "taskIds": ["t-1024"],   // 定向：引擎按任务记录里的 outputPath 定族
+  "paths": ["E:\\Videos\\BGV\\x.mp4"], // 定向兜底：任务行已被保留期清掉时用手机侧记录的路径
+  "onlyStale": true        // 全量模式下只清 7 天前的残片；定向模式忽略
+}
+```
+
+语义：
+
+- `taskIds` / `paths` 均空 → **全量模式**：扫 `outputDirAllowlist` 各根整棵树。非终态任务的
+  产物族受保护（按「同目录同起名」判定，与下载器的续传族概念一致）；`onlyStale=true` 只删
+  mtime 早于 7 天的。引擎启动时自动以 `onlyStale=true` 调一次；桌面端手动按钮不限龄。
+- 任一非空 → **定向模式**：只清指定族的残片，不影响其他任务。`taskIds` 里的任务若仍是
+  活动态则跳过并计数（客户端数据过期）；查不到（已被保留期清掉）幂等不报错。`paths` 逐个
+  过 output 目录校验，越界 → `400` 安全错误。
+- **成品文件永远不在射程内**：残片指 `.part` / `.ytdl` / `*.part-Frag*` / 引擎中间产物
+  （`bgv-<taskId>.bgv-*` 命名空间）；DONE 任务的产物、用户自己的文件一律不动。
+- 删除失败（OSError）记 warning 不中断；每个动作有审计日志。
+
+响应：
+
+```jsonc
+{ "deletedCount": 2, "freedBytes": 1048576, "skippedActive": 0 }
 ```
 
 ---

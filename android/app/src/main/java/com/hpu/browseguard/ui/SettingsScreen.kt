@@ -98,6 +98,7 @@ fun SettingsRoute(container: AppContainer, homeViewModel: HomeViewModel) {
             container.fileMover,
             container.mediaProbe,
             container.localSandboxRoot,
+            container.engineSweeper,
         ),
     )
     val historyState by historyViewModel.state.collectAsStateWithLifecycle()
@@ -172,11 +173,15 @@ fun SettingsRoute(container: AppContainer, homeViewModel: HomeViewModel) {
             dismissLabel = stringResource(R.string.settings_wipe_cancel),
             onConfirm = {
                 confirmingWipeAll = false
-                // 三件事各走各的既有出口，不在这里重新实现一遍清理逻辑：
-                // 历史（含沙盒产物）→ Cookie 值 → 浏览器站点存储与缓存。
+                // 四件事各走各的既有出口，不在这里重新实现一遍清理逻辑：
+                // 历史（含沙盒产物，先取消在跑的）→ Cookie 值 → 站点存储与缓存
+                // → Cookie 授权登记。授权登记不撤的话，Cookie 值清完了「读」的
+                // 许可还在——一键清理的语义是清成一张白纸，不是清一半。
                 historyViewModel.clearAll()
                 container.cookieVault.clearAll()
                 scope.launch { container.traceSweeper.sweep() }
+                container.cookieConsents.grantedHosts().forEach(container.cookieConsents::revoke)
+                cookieHosts = emptyList()
             },
             onDismiss = { confirmingWipeAll = false },
             destructive = true,

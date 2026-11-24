@@ -172,7 +172,7 @@ com.hpu.browseguard
 | FR-SEC-04 | 日志默认脱敏：不打印 Cookie 名称与值、不打印完整查询串中的敏感参数、不打印 token          | P0  |
 | FR-SEC-05 | **本期未实现**。原要求「默认仅监听 `127.0.0.1`，对外开放需 TLS + 令牌」；M15.3 裁决不补 Token，实际默认监听 `0.0.0.0:8730` 且**无入站鉴权**，仅限可信家庭局域网。TLS / Bearer 留作目标态 | P0（目标态） |
 | FR-SEC-06 | 密钥与令牌仅存于用户私有目录，权限 `0600`，不写入日志、不进入备份、不传给网页               | P0  |
-| FR-SEC-07 | 临时文件、隔离上下文、缓存均在任务结束后按策略清理；缓存设 TTL。**部分实现**：隔离上下文已落地（引擎每任务 `new_context()` → 任务结束 `context.close()`，`engine/services/sniffer.py:332/373`）；临时文件已落地（引擎 `.part` 与纯音频中间产物在成功/失败/取消三态都回收，`engine/services/downloader.py:751`；Android 冷启动清扫沙盒孤儿，`RoomHistoryRepository.sweepOrphans`）。**缓存 TTL 未实现**——引擎当前没有任何缓存层，`cache_dir()` 只被隐私自检读取、无写入方（见 FR-ST-02） | P0（缓存部分为目标态） |
+| FR-SEC-07 | 临时文件、隔离上下文、缓存均在任务结束后按策略清理；缓存设 TTL。**部分实现**：隔离上下文已落地（引擎每任务 `new_context()` → 任务结束 `context.close()`，`engine/services/sniffer.py:332/373`）；临时文件已落地（引擎 `.part` 与纯音频中间产物在成功/失败/取消三态都回收，`engine/services/downloader.py:751`；Android 冷启动清扫沙盒孤儿，`RoomHistoryRepository.sweepOrphans`）。**兜底清扫（封板后补）**：引擎启动时自动清 7 天前的 `.part` / `.ytdl` / `.part-FragN` / `bgv-*` 残片（`engine/partial_sweeper.py`，非终态任务产物族受保护），桌面「引擎设置」提供不限龄的手动入口，手机端删失败/取消/中断记录时按族联动（`POST /v1/maintenance/sweep-partials`）。**缓存 TTL 未实现**——引擎当前没有任何缓存层，`cache_dir()` 只被隐私自检读取、无写入方（见 FR-ST-02） | P0（缓存部分为目标态） |
 | FR-SEC-08 | 检测到 DRM 加密流时明确报告"不支持"，不尝试绕过                              | P0  |
 | FR-SEC-09 | 提供"隐私自检"页面：展示当前监听地址、出口代理、Cookie 策略、输出目录、缓存占用、最近一次清理时间。**已实现**（`GET /v1/privacy/selfcheck` + Android 设置页渲染）；其中「缓存占用」恒显示 0 B、「最近一次清理时间」恒为空，原因见 FR-ST-02——不是清理失败，是没有缓存层 | P1  |
 | FR-SEC-10 | 依赖清单与版本可查，提供安全更新提示（yt-dlp / FFmpeg / Playwright）         | P1  |
@@ -208,7 +208,7 @@ com.hpu.browseguard
 | -------- | -------------------------------------- | --- |
 | FR-ST-01 | 任务记录保存在本地数据库，包含任务参数、结果、错误码，不含媒体内容      | P0  |
 | FR-ST-02 | **本期未实现**。原要求「缓存按 SHA-256 与任务 ID 复用，TTL 默认 48 小时，可配置」；引擎当前没有缓存层——`cache_dir()`（`engine/services/environment.py:32`）全仓只被隐私自检读一次，没有任何写入方，因此不存在可复用、可过期的缓存。`selfcheck` 仍按协议返回 `cacheTtlHours: 48`，那是**目标态常量而非生效配置**；`cacheSizeBytes` 恒为 0、`lastCleanupAt` 恒为 `null` | P1（目标态） |
-| FR-ST-03 | 提供"一键清除痕迹"：删除隔离上下文、缓存、临时文件、日志，保留用户媒体文件（**封板裁决**：私有目录连文件一并删除；外部公共目录只删记录、保留文件）。**「一键」已交付为外壳（P1-3）**：设置页「隐私与数据」顶部的「一键清理」依次触发三件事——① 清空历史（`HistoryViewModel.clearAll` → `RoomHistoryRepository.deleteAll:251`）删全部记录 + 私有沙盒产物，SAF 公共目录产物按封板裁决保留；② 清除全部 Cookie 值（`CookieVault.clearAll`）；③ 抹掉浏览器站点存储、表单 / HTTP 认证与缓存目录（`data/privacy/BrowsingTraceSweeper.kt` 的 `sweep()`：主线程清 WebView 存储，IO 线程清 `cacheDir` 一级子项）。**它只是把分散动作串成一键，不是底层粉碎**，仍未被覆盖的四项：引擎侧嗅探上下文（每个任务结束时 `context.close()`，不由按钮触发）、常驻 WebView 的内存态会话（不销毁 WebView，已打开页面的 JS 状态留到下次刷新）、Android 审计日志（只进 logcat 无文件）、桌面端 `engine.log`（**无用户可见的清除入口**，但 P1-7 起每次启动覆盖式轮转、只留 `engine.log` + `engine.log.1` 两代，`desktop/launcher.py:83` 的 `rotate_log()`，总量有界不再跨运行无限累积）。冷启动孤儿清扫（`sweepOrphans`）仍在冷启动时跑，不在按钮链路里。引擎侧无对应端点，桌面端无入口 | P0（**外壳已交付，底层粉碎未做**） |
+| FR-ST-03 | 提供"一键清除痕迹"：删除隔离上下文、缓存、临时文件、日志，保留用户媒体文件（**封板裁决**：私有目录连文件一并删除；外部公共目录只删记录、保留文件）。**「一键」已交付为外壳（P1-3）**：设置页「隐私与数据」顶部的「一键清理」触发四件事——① 清空历史（`HistoryViewModel.clearAll` → `RoomHistoryRepository.deleteAll:251`）先取消在跑的下载再删全部记录 + 私有沙盒产物，SAF 公共目录产物按封板裁决保留；② 清除全部 Cookie 值（`CookieVault.clearAll`）；③ 抹掉浏览器站点存储、表单 / HTTP 认证与缓存目录（`data/privacy/BrowsingTraceSweeper.kt` 的 `sweep()`：主线程清 WebView 存储，IO 线程清 `cacheDir` 一级子项）；④ 撤销全部 Cookie 授权登记（`CookieConsentStore`，与「清除所有 Cookie」只清值不动授权的语义区分）。**它只是把分散动作串成一键，不是底层粉碎**，仍未被覆盖的四项：引擎侧嗅探上下文（每个任务结束时 `context.close()`，不由按钮触发）、常驻 WebView 的内存态会话（不销毁 WebView，已打开页面的 JS 状态留到下次刷新）、Android 审计日志（只进 logcat 无文件）、桌面端 `engine.log`（**无用户可见的清除入口**，但 P1-7 起每次启动覆盖式轮转、只留 `engine.log` + `engine.log.1` 两代，`desktop/launcher.py:83` 的 `rotate_log()`，总量有界不再跨运行无限累积）。冷启动孤儿清扫（`sweepOrphans`）仍在冷启动时跑，不在按钮链路里。引擎侧无对应端点，桌面端无入口 | P0（**外壳已交付，底层粉碎未做**） |
 | FR-ST-04 | 媒体库支持按平台、日期、标签浏览与本地搜索                  | P1  |
 
 ### 6.8 日志与审计（FR-LOG）
@@ -275,7 +275,9 @@ Policy      { domain?, forceProxy?, cookieMode, maxResolution?, maxSizeBytes?, a
 5. **日志脱敏**：导出日志中检索不到 Cookie 值、token、完整敏感查询参数。
 6. **DRM**：对加密流返回明确的"不支持 DRM"错误码，不产生下载尝试。
 7. **个性化**：M24 的「视频标题命名（可空）」在真实任务中生效，后缀由系统按真实容器补；纯音频下载与合并音视频两条后处理链按模式可用性生效。**命名模板变量已随封板裁决砍掉，不再属于验收项**（见 FR-PER-01）。
-8. **一键清除**：执行后隔离上下文、缓存、临时文件、日志清零，媒体文件保留。**部分通过（P1-3 外壳已交付）**——设置页已有「一键清理」，会清空历史与私有目录产物、全部 Cookie 值、浏览器站点存储与缓存目录；但本条要求的另外几项仍无人清：引擎侧嗅探上下文由任务结束时 `context.close()` 自行关闭（按钮不触发）、缓存层不存在、日志无用户可见清除入口（Android 审计只进 logcat，桌面 `engine.log` 每次启动轮转）。详见 FR-ST-03。
+8. **一键清除**：执行后隔离上下文、缓存、临时文件、日志清零，媒体文件保留。**部分通过（P1-3 外壳已交付）**——设置页已有「一键清理」，会取消在跑的下载并清空历史与私有目录产物、全部 Cookie 值、浏览器站点存储与缓存目录、Cookie 授权登记；但本条要求的另外几项仍无人清：引擎侧嗅探上下文由任务结束时 `context.close()` 自行关闭（按钮不触发）、缓存层不存在、日志无用户可见清除入口（Android 审计只进 logcat，桌面 `engine.log` 启动轮转 + 运行中 4MB 上限，总量恒定两个文件）。详见 FR-ST-03。
+
+   另：下载历史采用「方案 1」保留策略——冷启动自动清理 **30 天前**的 `FAILED` / `CANCELLED` / `INTERRUPTED` 行，并删除其私有沙盒内未完成产物；`DONE` 行与其视频永不自动清理，手动删除语义不变（`HistoryRepository.purgeStaleUnfinished`）。
 9. **HLS 并发（M25）**：默认 3；`1` / `8` 生效，`0` / `9` / `-1` / 非数字被拒绝；引擎与 Android 取值一致；缺配置回落 3；直链仍是一条 GET 顺序拉完、无并发 Range。
 
 ---

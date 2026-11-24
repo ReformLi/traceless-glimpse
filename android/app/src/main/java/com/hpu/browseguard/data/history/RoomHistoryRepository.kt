@@ -260,6 +260,40 @@ class RoomHistoryRepository(
         return all.size
     }
 
+    /**
+     * 自动清理超期的「失败 / 取消 / 中断」行，连落盘的不完整产物一起带走。
+     *
+     * 三条硬边界：
+     * 1. **DONE 不在候选集里**——成功的记录和视频是用户的东西，只能手动删；
+     * 2. 文件只删私有沙盒里的：失败行的 `outputPath` 常常指向一个没写完的
+     *    目标文件或 `.part`，`deleteOutput` 会把同名的 `.part` 一并回收；
+     *    SAF 公开目录与电脑上的路径一律不碰（失败行也基本不会有这两类产物）；
+     * 3. 与手动删除互不干扰：这里静默回收，不产生 OperationReport、不改选择态。
+     */
+    override suspend fun purgeStaleUnfinished(retainDays: Int): Int {
+        val days = retainDays.coerceAtLeast(1)
+        val cutoff = now() - days * DAY_MS
+        val stale = dao.findStaleByStatuses(STALE_PURGE_STATUSES, cutoff)
+        if (stale.isEmpty()) return 0
+        var removedFiles = 0
+        for (record in stale) {
+            val path = record.outputPath ?: continue
+            if (locationOf(path, sandboxRoot) == RecordLocation.PRIVATE && deleteOutput(path)) {
+                removedFiles++
+            }
+        }
+        dao.deleteByIds(stale.map { it.id })
+        audit.log(
+            "history_stale_purged",
+            mapOf(
+                "rows" to stale.size.toString(),
+                "files" to removedFiles.toString(),
+                "retain_days" to days.toString(),
+            ),
+        )
+        return stale.size
+    }
+
     override suspend fun reconcile(
         engineReachable: Boolean,
         lookup: suspend (taskId: String) -> TaskLookup,
@@ -400,6 +434,15 @@ class RoomHistoryRepository(
     private companion object {
         /** 本机下载只往沙盒里写这些后缀（`.part` 是断点），其余文件不是我们生成的，不猜。 */
         val ORPHAN_SUFFIXES = setOf("mp4", "ts", "mkv", "webm", "mov", "m4v", "mp3", "m4a", "part")
+
+        /** 自动清理的射程：没有成品价值的三种终态。DONE 永不入选。 */
+        val STALE_PURGE_STATUSES = listOf(
+            RecordStatus.FAILED,
+            RecordStatus.CANCELLED,
+            RecordStatus.INTERRUPTED,
+        )
+
+        const val DAY_MS = 24L * 60 * 60 * 1000
     }
 }
 

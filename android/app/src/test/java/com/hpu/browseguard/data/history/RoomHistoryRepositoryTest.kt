@@ -20,6 +20,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
+/** 一天毫秒数：超期清理的测试里反复要用。 */
+private const val DAY = 24L * 60 * 60 * 1000
+
 class RoomHistoryRepositoryTest {
 
     @get:Rule
@@ -265,6 +268,77 @@ class RoomHistoryRepositoryTest {
         assertEquals(1, repo.deleteAll())
 
         assertEquals("公开目录的文件一个都不动", 0, deletions)
+        assertTrue(dao.rows.isEmpty())
+    }
+
+    // ---- 超期自动清理（方案 1）：只清没有成品价值的旧行，DONE 永不入选 ----
+
+    /** 30 天前的失败/取消/中断行连沙盒里的半成品一起删。 */
+    @Test
+    fun purgeRemovesOldUnfinishedRowsAndTheirSandboxFiles() = runTest {
+        val sandbox = folder.newFolder("Download")
+        val failed = File(sandbox, "failed.mp4").apply { writeText("half") }
+        val leftover = File(sandbox, "failed.mp4.part").apply { writeText("part") }
+        val cancelled = File(sandbox, "cancelled.mp4").apply { writeText("c") }
+        val dao = FakeDao()
+        dao.rows["1"] = record("1", RecordStatus.FAILED, failed.absolutePath)
+        dao.rows["2"] = record("2", RecordStatus.CANCELLED, cancelled.absolutePath)
+        dao.rows["3"] = record("3", RecordStatus.INTERRUPTED, null)
+        val repo = RoomHistoryRepository(dao, sandbox.absolutePath, now = { 40L * DAY })
+
+        val purged = repo.purgeStaleUnfinished(retainDays = 30)
+
+        assertEquals(3, purged)
+        assertTrue(dao.rows.isEmpty())
+        assertFalse("没写完的目标文件要删", failed.exists())
+        assertFalse("同名 .part 断点也要删", leftover.exists())
+        assertFalse(cancelled.exists())
+    }
+
+    /** 成功的记录和视频永远不参与自动清理，放多久都留着。 */
+    @Test
+    fun purgeNeverTouchesDoneRowsOrTheirVideos() = runTest {
+        val sandbox = folder.newFolder("Download")
+        val movie = File(sandbox, "movie.mp4").apply { writeText("done") }
+        val dao = FakeDao()
+        dao.rows["1"] = record("1", RecordStatus.DONE, movie.absolutePath)
+        val repo = RoomHistoryRepository(dao, sandbox.absolutePath, now = { 400L * DAY })
+
+        assertEquals(0, repo.purgeStaleUnfinished(retainDays = 30))
+
+        assertTrue("DONE 行不在自动清理射程里", dao.rows.containsKey("1"))
+        assertTrue("成功的视频一个都不能碰", movie.exists())
+    }
+
+    /** 保留期内的失败行不动：用户可能还想看失败原因，或点重试。 */
+    @Test
+    fun purgeKeepsRecentFailures() = runTest {
+        val dao = FakeDao()
+        val recent = 31L * DAY - 60_000L
+        dao.rows["1"] = record("1", RecordStatus.FAILED, null).copy(updatedAt = recent)
+        val repo = RoomHistoryRepository(dao, null, now = { 31L * DAY })
+
+        assertEquals(0, repo.purgeStaleUnfinished(retainDays = 30))
+        assertTrue(dao.rows.containsKey("1"))
+    }
+
+    /** 公开目录与电脑上的路径一律不碰：只删行，不让自动清理成为越权删文件的入口。 */
+    @Test
+    fun purgeLeavesSafAndEnginePathsAlone() = runTest {
+        var deletions = 0
+        val dao = FakeDao()
+        dao.rows["1"] = record("1", RecordStatus.FAILED, "content://tree/doc/clip.mp4")
+        dao.rows["2"] = record("2", RecordStatus.FAILED, "E:\\Videos\\BGV\\x.mp4")
+        val repo = RoomHistoryRepository(
+            dao,
+            folder.newFolder("Download").absolutePath,
+            deleteDocument = { deletions++; true },
+            now = { 40L * DAY },
+        )
+
+        assertEquals(2, repo.purgeStaleUnfinished(retainDays = 30))
+
+        assertEquals("SAF 文件不删", 0, deletions)
         assertTrue(dao.rows.isEmpty())
     }
 
@@ -753,6 +827,19 @@ class RoomHistoryRepositoryTest {
 
         override suspend fun findByStatuses(statuses: List<RecordStatus>): List<DownloadRecord> =
             rows.values.filter { it.status in statuses }
+
+        override suspend fun findStaleByStatuses(
+            statuses: List<RecordStatus>,
+            cutoff: Long,
+        ): List<DownloadRecord> =
+            rows.values
+                .filter { it.status in statuses && it.updatedAt < cutoff }
+                .sortedBy { it.updatedAt }
+
+        override suspend fun deleteByIds(ids: List<String>) {
+            ids.forEach(rows::remove)
+            publish()
+        }
 
         override suspend fun findByOutputPath(path: String): List<DownloadRecord> =
             rows.values.filter { it.outputPath == path }

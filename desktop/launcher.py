@@ -79,6 +79,11 @@ def data_dir() -> Path:
 
 LOG_PATH = data_dir() / "engine.log"
 
+#: 单次运行内 engine.log 的软上限：超过就当场轮转成 ``engine.log.1``。
+#: 引擎是长驻进程，只在启动时轮转的话，连续跑几周会把日志喂到几百 MB；
+#: 这个上限让它**任何时刻**都稳定在「当前 + 上一代」两个文件、总量有界。
+LOG_MAX_BYTES = 4 * 1024 * 1024
+
 
 def rotate_log() -> None:
     """启动时把上一轮 ``engine.log`` 覆盖式轮转成 ``engine.log.1``。
@@ -578,6 +583,10 @@ class EngineProcess:
         self.proc: subprocess.Popen | None = None
         self.log_handle = None
         self._lock = threading.Lock()
+        #: 日志写入/轮转互斥：读线程逐行搬、:meth:`_close_log` 收尾，两者不能同时动句柄。
+        self._log_lock = threading.Lock()
+        #: 读子进程输出的线程；stop() 收尾前会短暂 join，避免丢掉退出时的最后几行。
+        self._pump_thread: threading.Thread | None = None
         #: uvicorn 自报的 server PID。Windows venv 的 python.exe 是重定向器，
         #: 会 spawn 一个真实 Python —— 这个 PID 与 Popen.pid 不同，必须单独确认它也没了。
         self.server_pid: int | None = None
@@ -600,11 +609,20 @@ class EngineProcess:
             return None
         try:
             with open(LOG_PATH, "rb") as handle:
-                handle.seek(self._log_offset)
+                handle.seek(self._log_offset or 0)
                 text = handle.read().decode("utf-8", "replace")
         except OSError:
             return None
         found = re.findall(r"Started server process \[(\d+)\]", text)
+        if not found:
+            # 运行中轮转过就说明开头那段（含 PID 行）被挪进了 .1。
+            # 这是一个纯只读的补救路径：找不到就仍按旧规则清空，绝不拿旧 PID 去补杀。
+            try:
+                with open(LOG_PATH.with_name(LOG_PATH.name + ".1"), "rb") as backup:
+                    text = backup.read().decode("utf-8", "replace")
+            except OSError:
+                text = ""
+            found = re.findall(r"Started server process \[(\d+)\]", text)
         if not found:
             # 找不到就清掉旧值：留着上一轮的 PID 一样会被补杀误用。
             self.server_pid = None
@@ -643,6 +661,8 @@ class EngineProcess:
             env.update(extra_env)
 
         self.active_port = use_port
+        # GUI 允许「重启引擎」：先收掉上一个句柄，免得读线程和新建文件抢同一份日志。
+        self._close_log()
         rotate_log()
         self.log_handle = open(LOG_PATH, "w", encoding="utf-8", errors="replace")
         self.log_handle.write(
@@ -665,10 +685,75 @@ class EngineProcess:
                 cwd=cwd,
                 env=env,
                 stdin=subprocess.DEVNULL,
-                stdout=self.log_handle,
+                # 走管道而不是直接把文件句柄交给子进程：Windows 上被占用的文件无法
+                # rename，只有由我们这一侧写文件，才能做**运行中**按大小轮转。
+                stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 creationflags=_creation_flags(),
             )
+            proc = self.proc
+        self._pump_thread = threading.Thread(
+            target=self._pump_output,
+            args=(proc,),
+            name="bgv-engine-log",
+            daemon=True,
+        )
+        self._pump_thread.start()
+
+    def _pump_output(self, proc: subprocess.Popen) -> None:
+        """把子进程输出逐行搬进 engine.log；单行过长也照搬，不做缓冲。"""
+        stream = proc.stdout
+        if stream is None:
+            return
+        while True:
+            try:
+                chunk = stream.readline()
+            except (OSError, ValueError):
+                return
+            if not chunk:
+                return
+            if isinstance(chunk, bytes):
+                chunk = chunk.decode("utf-8", "replace")
+            self._append_log(chunk)
+
+    def _append_log(self, text: str) -> None:
+        """线程安全地追加并检查体积；超限就地轮转。
+
+        轮转失败不拦：继续写当前文件，下次启动的 :func:`rotate_log` 仍会兜住。
+        """
+        with self._log_lock:
+            handle = self.log_handle
+            if handle is None:
+                return  # stop() 已收尾，末尾几行丢掉不影响诊断
+            try:
+                handle.write(text)
+                handle.flush()
+                over = LOG_PATH.stat().st_size >= LOG_MAX_BYTES
+            except (OSError, ValueError):
+                return
+            if over:
+                self._rotate_live_log()
+
+    def _rotate_live_log(self) -> None:
+        """运行中轮转（调用方已持锁）：关掉当前文件 → 改名成 ``.1`` → 重开新文件。"""
+        handle, self.log_handle = self.log_handle, None
+        if handle is not None:
+            try:
+                handle.close()
+            except (OSError, ValueError):
+                pass
+        try:
+            os.replace(LOG_PATH, LOG_PATH.with_name(LOG_PATH.name + ".1"))
+        except OSError as exc:
+            # 改名失败（杀软/句柄占用）：重开原文件继续追加，总量交给下次启动兜底。
+            log(f"engine.log 运行中轮转失败，继续写当前文件: {exc!r}")
+        try:
+            self.log_handle = open(LOG_PATH, "a", encoding="utf-8", errors="replace")
+        except OSError:
+            self.log_handle = None
+            return
+        # 新文件从 0 开始：补杀时的「只认本次日志」护栏跟着重置。
+        self._log_offset = 0
 
     @property
     def pid(self) -> int | None:
@@ -735,17 +820,23 @@ class EngineProcess:
 
         with self._lock:
             self.proc = None
+        # 给读线程一点时间把管道里的收尾日志落盘（进程已退出，遇 EOF 会自行结束）。
+        pump = self._pump_thread
+        if pump is not None and pump.is_alive():
+            pump.join(timeout=0.5)
+        self._pump_thread = None
         self._close_log()
         return proc.poll() is not None
 
     def _close_log(self) -> None:
-        if self.log_handle is not None:
-            try:
-                self.log_handle.flush()
-                self.log_handle.close()
-            except OSError:
-                pass
-            self.log_handle = None
+        with self._log_lock:
+            if self.log_handle is not None:
+                try:
+                    self.log_handle.flush()
+                    self.log_handle.close()
+                except (OSError, ValueError):
+                    pass
+                self.log_handle = None
 
 
 # --------------------------------------------------------------------------- 托盘

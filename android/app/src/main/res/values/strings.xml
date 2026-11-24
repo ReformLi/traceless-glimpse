@@ -12,7 +12,6 @@
     <string name="download_filter_active">下载中</string>
     <string name="download_filter_done">已完成</string>
     <string name="download_filter_failed">失败</string>
-    <string name="download_summary">%1$d 条记录 · 已占用 %2$s</string>
     <string name="download_stat_records">条记录</string>
     <string name="download_stat_used">已占用</string>
     <string name="download_row_cancel">取消</string>
@@ -86,7 +85,6 @@
     <string name="download_report_renamed">已改名</string>
     <string name="download_report_skipped">，跳过 %1$d 个</string>
     <string name="download_report_failed">；失败：%1$s</string>
-    <string name="download_nothing_selected">选中的行都没有手机侧产物，未做任何改动</string>
 
     <string name="settings_title">设置</string>
     <string name="settings_subtitle">下载方式、浏览体验与数据管理</string>
@@ -102,9 +100,9 @@
     <string name="settings_browsing_section">浏览体验</string>
     <string name="settings_privacy_section">隐私与数据</string>
     <string name="settings_wipe">一键清理</string>
-    <string name="settings_wipe_hint">一次触发三项清理：下载历史与私有目录产物、全部 Cookie 值、浏览器站点存储与缓存。公开文件夹里的视频和电脑端引擎的数据不动。</string>
+    <string name="settings_wipe_hint">一次触发四项清理：下载历史与私有目录产物、全部 Cookie 值、浏览器站点存储与缓存、Cookie 授权登记。公开文件夹里的视频和电脑端引擎的数据不动。</string>
     <string name="settings_wipe_title">一键清理全部痕迹？</string>
-    <string name="settings_wipe_body">将依次清空下载历史（含应用专属目录里的产物）、清除全部 Cookie 值、抹掉浏览器的站点存储与缓存。三步都不可撤销；常驻浏览器不会被销毁，已打开页面的内存会话可能留到下次刷新。你选的公开文件夹和电脑引擎上的文件不会被删除。</string>
+    <string name="settings_wipe_body">将一并清空下载历史（含应用专属目录里的产物，正在下载的任务会先取消）、清除全部 Cookie 值、抹掉浏览器的站点存储与缓存，并撤销全部 Cookie 授权。均不可撤销；常驻浏览器不会被销毁，已打开页面的内存会话可能留到下次刷新。你选的公开文件夹和电脑引擎上的文件不会被删除。</string>
     <string name="settings_wipe_confirm">清理</string>
     <string name="settings_wipe_cancel">取消</string>
     <string name="settings_execution_busy">有任务正在进行：等它结束或取消后才能切换</string>
@@ -197,7 +195,6 @@
     <string name="sniff_field">网页链接</string>
     <string name="sniff_placeholder">粘贴要嗅探的页面地址</string>
     <string name="sniff_paste">粘贴</string>
-    <string name="sniff_clear">清空</string>
     <string name="sniff_clipboard_empty">剪贴板里没有可粘贴的文本</string>
     <string name="sniff_url_invalid">只支持 http:// 或 https:// 链接</string>
     <string name="sniff_url_hint">粘贴网页链接，或直接输入页面地址</string>
@@ -258,11 +255,7 @@
     <string name="browser_candidate_copy">复制链接</string>
     <string name="browser_candidate_copied">链接已复制</string>
     <string name="browser_download_preparing">正在解析媒体清单…</string>
-    <string name="browser_download_running">下载中</string>
-    <string name="browser_download_done">已保存到手机</string>
-    <string name="browser_download_cancelled">下载已取消</string>
     <string name="browser_download_failed">下载失败</string>
-    <string name="browser_download_open">打开文件</string>
     <string name="browser_download_retry_hint">可以再点一次上面那条「下载」重试。</string>
     <string name="browser_consent_waiting">等待 Cookie 授权</string>
     <string name="browser_not_downloadable">这条不能在本机下载</string>
@@ -285,29 +278,13 @@
     <string name="format_merge_local_hint">本机模式不支持合并，请连接电脑引擎</string>
     <string name="format_start">开始下载</string>
 
-    <string name="download_running_title">下载进度</string>
-    <string name="download_done_title">下载完成</string>
-    <string name="download_cancelled_title">任务已取消</string>
-    <string name="download_cancelled_hint">可以重新选择画质继续下载，或重新嗅探这条链接。</string>
     <string name="download_failed_title">下载失败</string>
     <string name="download_cancel">取消下载</string>
-    <string name="download_cancelling">取消中…</string>
     <string name="download_cancel_title">取消这次下载？</string>
     <string name="download_cancel_message">已下载的分片会保留为 .part 文件；取消后任务不会继续。</string>
     <string name="download_cancel_keep">继续下载</string>
     <string name="download_retry">重新选择画质</string>
     <string name="download_retry_sniff">重新嗅探</string>
-    <string name="download_output_path">文件位置</string>
-    <string name="download_naming">视频标题命名</string>
-    <string name="download_file_name">文件名</string>
-    <string name="download_size">已下载</string>
-    <string name="download_stat_total">总大小</string>
-    <string name="download_stat_speed">速度</string>
-    <string name="download_stat_eta">剩余</string>
-    <string name="download_stat_unknown">—</string>
-    <string name="download_open_file">打开文件</string>
-    <string name="download_again">再次下载</string>
-    <string name="download_open_pc_hint">文件保存在电脑上（引擎侧），手机无法直接打开；请到电脑的文件位置查看。</string>
     <string name="download_open_missing">文件已不在原位置，无法打开</string>
     <string name="download_open_outside">该路径不在应用可共享的目录内，无法打开</string>
     <string name="download_open_no_app">系统里没有能打开该文件的应用</string>
@@ -315,8 +292,6 @@
     <string name="download_remuxing">正在转封装为 MP4…</string>
     <string name="download_remux_fallback">转封装失败，已保留 .ts（系统播放器可能不认这个格式）</string>
     <string name="download_remux_fallback_audio">转封装失败，已保留原格式（含音频）</string>
-    <string name="download_publishing">正在保存到所选文件夹…</string>
-    <string name="download_published">%1$s（所选文件夹）</string>
     <string name="download_publish_failed">已下载到应用目录，但复制到所选文件夹失败：%1$s</string>
 
     <string name="cookie_consent_title">允许读取 %1$s 的登录状态？</string>

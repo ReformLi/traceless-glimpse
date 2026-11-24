@@ -519,6 +519,12 @@ class FakeHistoryRepository : HistoryRepository {
         lookup: suspend (taskId: String) -> TaskLookup,
     ): ReconcileReport = ReconcileReport(scanned = 0, interrupted = 0, recovered = 0)
 
+    /** 自动清理只在真仓库里有意义（要碰文件）；假仓库记一笔调用即可。 */
+    override suspend fun purgeStaleUnfinished(retainDays: Int): Int {
+        calls += "purgeStaleUnfinished"
+        return 0
+    }
+
     private fun update(id: String, transform: (DownloadRecord) -> DownloadRecord) {
         state.value = state.value.map { if (it.id == id) transform(it) else it }
     }

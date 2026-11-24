@@ -4,7 +4,9 @@ import com.hpu.browseguard.data.download.DownloadCoordinator
 import com.hpu.browseguard.data.history.ArtifactPresence
 import com.hpu.browseguard.data.history.DeleteChoice
 import com.hpu.browseguard.data.history.DownloadRecord
+import com.hpu.browseguard.data.history.EnginePartialSweeper
 import com.hpu.browseguard.data.history.HistoryRepository
+import com.hpu.browseguard.data.history.NoopEnginePartialSweeper
 import com.hpu.browseguard.data.history.RecordStatus
 import com.hpu.browseguard.data.media.ArtifactSnapshot
 import com.hpu.browseguard.data.media.MediaFacts
@@ -80,6 +82,121 @@ class HistoryOpsTest {
             f.history.deleteChoices,
         )
         assertEquals(OperationReport(OperationVerb.DELETE, succeeded = 2), f.vm.report.value)
+    }
+
+    /** 一键清空同样要先取消在跑的行：清空历史是一键清理的第一步，规则不能比批量删除松。 */
+    @Test
+    fun clearingAllCancelsRunningRowsBeforeTheTableGoes() = runTest(dispatcher) {
+        val f = Fix(this)
+        f.seed("run", RecordStatus.DOWNLOADING, f.privatePath("run.part"))
+        f.seed("done", RecordStatus.DONE, f.privatePath("done.mp4"))
+
+        f.vm.clearAll()
+        advanceUntilIdle()
+
+        assertEquals(
+            "在跑的那行先 markCancelled，随后才是整表 deleteAll",
+            listOf("beginSniff", "markDownloading", "beginSniff", "markDone", "markCancelled", "deleteAll"),
+            f.history.calls,
+        )
+        assertEquals(0, f.vm.state.value.recordCount)
+    }
+
+    // ---- 引擎残片联动：只清「失败/取消/中断」的 PC 中间文件，成品永远不碰 ----
+
+    /** 删一条失败且产物在电脑上的行：PC 上那族 .part 残片要一并请求引擎带走。 */
+    @Test
+    fun deletingAFailedEngineRowAsksTheEngineToSweepItsLeftovers() = runTest(dispatcher) {
+        val f = Fix(this)
+        f.seedEngineFailed("pc1", "task-1", f.enginePath("x.mp4"))
+
+        f.vm.delete("pc1", DeleteChoice.RECORD_ONLY)
+        advanceUntilIdle()
+
+        assertEquals(
+            "taskId 与产物路径都发过去：引擎按族定位残片",
+            listOf(listOf("task-1") to listOf(f.enginePath("x.mp4"))),
+            f.engineSweeper.calls,
+        )
+    }
+
+    /** 删引擎下载**完成**的行绝不发清扫请求：成品是用户的东西，删记录不删片。 */
+    @Test
+    fun deletingADoneEngineRowNeverAsksTheEngineToDeleteAnything() = runTest(dispatcher) {
+        val f = Fix(this)
+        f.seedDone("ok", f.enginePath("ok.mp4"))
+
+        f.vm.delete("ok", DeleteChoice.RECORD_ONLY)
+        advanceUntilIdle()
+
+        assertTrue("DONE 行不在残片清扫射程里", f.engineSweeper.calls.isEmpty())
+    }
+
+    /** 本地失败行的 .part 由仓库自己回收，不劳驾引擎。 */
+    @Test
+    fun deletingALocalFailedRowDoesNotCallTheEngine() = runTest(dispatcher) {
+        val f = Fix(this)
+        f.seed("local", RecordStatus.FAILED, f.privatePath("local.part"))
+        f.history.attachTask("local", "local_abc")
+
+        f.vm.delete("local", DeleteChoice.RECORD_ONLY)
+        advanceUntilIdle()
+
+        assertTrue("手机侧半成品不走引擎，且本地句柄绝不能发给引擎", f.engineSweeper.calls.isEmpty())
+    }
+
+    /**
+     * 删一条**引擎正在下载**的行：取消归取消，PC 上的半成品也得一起带走。
+     * 只看终态会把这条漏成孤儿，从而只剩 7 天后的自动清扫兜底。
+     */
+    @Test
+    fun deletingARunningEngineRowAlsoSweepsItsLeftovers() = runTest(dispatcher) {
+        val f = Fix(this)
+        f.history.beginSniff("run1", URL)
+        f.history.attachTask("run1", "task-run")
+        f.history.markDownloading("run1", "task-run", null, f.enginePath("running.mp4"))
+        advanceUntilIdle()
+
+        f.vm.delete("run1", DeleteChoice.RECORD_ONLY)
+        advanceUntilIdle()
+
+        assertEquals(
+            "taskId 与在写路径都要发：路径不受活动态保护，能立刻清",
+            listOf(listOf("task-run") to listOf(f.enginePath("running.mp4"))),
+            f.engineSweeper.calls,
+        )
+    }
+
+    /** 手机在跑的行取消后由本地回收，不能把 `local_*` 句柄发给引擎。 */
+    @Test
+    fun deletingARunningLocalRowDoesNotAskTheEngine() = runTest(dispatcher) {
+        val f = Fix(this)
+        f.history.beginSniff("run2", URL)
+        f.history.attachTask("run2", "local_run2")
+        f.history.markDownloading("run2", "local_run2", null, f.privatePath("run2.part"))
+        advanceUntilIdle()
+
+        f.vm.delete("run2", DeleteChoice.RECORD_ONLY)
+        advanceUntilIdle()
+
+        assertTrue(f.engineSweeper.calls.isEmpty())
+    }
+
+    /** 一键清空也联动：失败行的 PC 残片一起带走，成品行照旧不动。 */
+    @Test
+    fun clearingAllAlsoSweepsEngineLeftovers() = runTest(dispatcher) {
+        val f = Fix(this)
+        f.seedEngineFailed("pc1", "task-1", f.enginePath("x.mp4"))
+        f.seedDone("pcOk", f.enginePath("ok.mp4"))
+
+        f.vm.clearAll()
+        advanceUntilIdle()
+
+        assertEquals(
+            "只有失败行进了清扫请求",
+            listOf(listOf("task-1") to listOf(f.enginePath("x.mp4"))),
+            f.engineSweeper.calls,
+        )
     }
 
     /** 一批删完不该留下「已选 2 项」的顶栏，也不该留着一个指向已删行的详情面板。 */
@@ -325,6 +442,7 @@ class HistoryOpsTest {
             mover = FakeArtifactMover(),
             probe = FakeMediaProbe(),
             sandboxRoot = null,
+            engineSweeper = NoopEnginePartialSweeper,
         )
         backgroundScope.launch { vm.state.collect { } }
         advanceUntilIdle()
@@ -347,6 +465,7 @@ class HistoryOpsTest {
         val mover = FakeArtifactMover()
         val probe = FakeMediaProbe()
         val sandboxRoot: String = SANDBOX
+        val engineSweeper = RecordingEngineSweeper()
 
         val downloads = DownloadCoordinator(
             provider,
@@ -360,13 +479,16 @@ class HistoryOpsTest {
         val vm: HistoryViewModel
 
         init {
-            vm = HistoryViewModel(history, downloads, mover, probe, sandboxRoot)
+            vm = HistoryViewModel(history, downloads, mover, probe, sandboxRoot, engineSweeper)
             // stateIn(WhileSubscribed) 在没人订阅时永远停在初值，测的是界面看到的那一份状态，所以先接上；
             // 挂在 backgroundScope——这条永不结束的收集协程留在测试体里会把用例拖到超时。
             scope.backgroundScope.launch { vm.state.collect { } }
         }
 
         fun privatePath(name: String): String = File(sandboxRoot, name).path
+
+        /** 电脑上的路径：sandbox 之外，locationOf 判 ENGINE。 */
+        fun enginePath(name: String): String = "E:\\Videos\\BGV\\$name"
 
         suspend fun seed(id: String, status: RecordStatus, outputPath: String?) {
             history.beginSniff(id, URL)
@@ -384,6 +506,24 @@ class HistoryOpsTest {
             seed(id, RecordStatus.DONE, outputPath)
             history.updateArtifact(id, outputPath, title, 1_024L)
             scope.advanceUntilIdle()
+        }
+
+        /** 一条「引擎执行、已失败、产物路径在 PC」的行：删它必须联动清 PC 残片。 */
+        suspend fun seedEngineFailed(id: String, taskId: String, pcPath: String) {
+            history.beginSniff(id, URL)
+            history.attachTask(id, taskId)
+            history.markDownloading(id, taskId, null, pcPath)
+            history.markFailed(id, null, "电脑那头失败了")
+            scope.advanceUntilIdle()
+        }
+    }
+
+    /** 记录调用的假清扫口：断言「删哪类行才发请求、发的是什么」。 */
+    private class RecordingEngineSweeper : EnginePartialSweeper {
+        val calls = mutableListOf<Pair<List<String>, List<String>>>()
+
+        override suspend fun sweep(taskIds: List<String>, paths: List<String>) {
+            calls += taskIds to paths
         }
     }
 

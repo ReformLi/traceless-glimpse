@@ -14,6 +14,8 @@ import com.hpu.browseguard.shared.model.HealthResponse
 import com.hpu.browseguard.shared.model.SelfcheckResponse
 import com.hpu.browseguard.shared.model.SniffResult
 import com.hpu.browseguard.shared.model.SniffResultsResponse
+import com.hpu.browseguard.shared.model.SweepPartialsRequest
+import com.hpu.browseguard.shared.model.SweepPartialsResponse
 import com.hpu.browseguard.shared.model.Task
 import com.hpu.browseguard.shared.model.TaskCreateRequest
 import java.io.IOException
@@ -90,6 +92,13 @@ class EngineClient(private val http: OkHttpClient = DEFAULT_HTTP) {
     /** §4：任意非终态 ──取消──► cancelled；终态 → `409 TASK_STATE_CONFLICT`。 */
     suspend fun cancelTask(baseUrl: String, taskId: String): Task =
         decode(Task.serializer(), execute(baseUrl, "POST", taskPath(taskId) + "cancel", null))
+
+    /** §6.9：残片清扫。定位字段全空 = 全量；给了就定向只清这些族。 */
+    suspend fun sweepPartials(baseUrl: String, request: SweepPartialsRequest): SweepPartialsResponse =
+        decode(
+            SweepPartialsResponse.serializer(),
+            execute(baseUrl, "POST", listOf("v1", "maintenance", "sweep-partials"), encode(request, SweepPartialsRequest.serializer())),
+        )
 
     private fun taskPath(taskId: String) = listOf("v1", "tasks", taskId)
 

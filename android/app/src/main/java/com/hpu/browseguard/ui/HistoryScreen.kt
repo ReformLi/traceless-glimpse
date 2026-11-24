@@ -110,6 +110,7 @@ fun HistoryRoute(container: AppContainer, onRetry: (String) -> Unit, onPlay: (St
             container.fileMover,
             container.mediaProbe,
             container.localSandboxRoot,
+            container.engineSweeper,
         ),
     )
     val state by viewModel.state.collectAsStateWithLifecycle()

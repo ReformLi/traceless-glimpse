@@ -28,6 +28,14 @@ sealed interface TaskLookup {
 }
 
 /**
+ * 自动清理的保留期：30 天。
+ *
+ * 用户裁决（方案 1）：自动清理只回收「失败 / 取消 / 中断」这类没有成品价值的旧行，
+ * DONE 永远保留。30 天足够覆盖「过两天想再看一眼失败原因」的场景。
+ */
+const val DEFAULT_STALE_UNFINISHED_DAYS = 30
+
+/**
  * 下载历史的写入面。
  *
  * 嗅探开始就落一行（此时还没有引擎 taskId），下载阶段再回填 taskId/路径；
@@ -141,6 +149,21 @@ interface HistoryRepository {
      * 一次「清空历史」不该替他决定删掉多少个视频。
      */
     suspend fun deleteAll(): Int
+
+    /**
+     * 自动清理「久未成功的非 DONE 行」，连同手机上属于它们的不完整产物一起删掉。
+     *
+     * 边界（用户裁决·方案 1）：
+     * - **DONE 永不清理**：成功的记录和视频都是用户的东西，只能手动删；
+     * - 只清 `FAILED` / `CANCELLED` / `INTERRUPTED`，且 `updatedAt` 早于
+     *   `now - retainDays` 天——这些行没有成品价值，长期堆着只涨表；
+     * - 落盘也清干净：私有沙盒里的半成品 / 残缺文件（含同名 `.part`）一并删除；
+     *   SAF 公开目录与电脑上的文件一律不碰；
+     * - 手动删除的语义不受影响：这里只做「超期垃圾回收」，不改变任何交互。
+     *
+     * 返回删掉的记录数。
+     */
+    suspend fun purgeStaleUnfinished(retainDays: Int = DEFAULT_STALE_UNFINISHED_DAYS): Int
 
     /**
      * 冷启动对账。

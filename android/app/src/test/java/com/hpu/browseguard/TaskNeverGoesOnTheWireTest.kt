@@ -10,7 +10,8 @@ import java.io.File
  * 本地直链下载没有引擎任务，界面却看 `Task` 的形状，于是 `LocalTaskSnapshot` 用本机真实事实
  * 拼一个同形状的镜像塞进 `_state`。这个镜像一旦有机会上行，就是客户端在引擎面前伪造任务——
  * 所以钉住三件事：
- * 1. 出站编码只有两个请求体（`TaskCreateRequest` / `DownloadRequest`）；
+ * 1. 出站编码只有三个请求体（`TaskCreateRequest` / `DownloadRequest` / `SweepPartialsRequest`，
+ *    残片清扫的定位载荷 §6.9，只含任务 id 与产物路径，不含任何任务快照）；
  * 2. `Task.serializer()` 永远出现在 `decode(...)` 的位置，一次也不进 `encode(...)`；
  * 3. 拼快照与跑本地下载的两个文件，压根不认识引擎客户端。
  *
@@ -19,13 +20,17 @@ import java.io.File
  */
 class TaskNeverGoesOnTheWireTest {
 
-    /** 客户端只允许这两个请求体上行的白名单。 */
-    private val allowedRequestSerializers = setOf("TaskCreateRequest.serializer()", "DownloadRequest.serializer()")
+    /** 客户端只允许这三个请求体上行的白名单。 */
+    private val allowedRequestSerializers = setOf(
+        "TaskCreateRequest.serializer()",
+        "DownloadRequest.serializer()",
+        "SweepPartialsRequest.serializer()",
+    )
 
     @Test
     fun everyEncodeSiteUsesAnAllowedRequestBody() {
         val sites = encodeCallSites()
-        assertTrue("客户端的出站编码点恰好两处（建任务 + 开下载），实际 $sites", sites.size == 2)
+        assertTrue("客户端的出站编码点恰好三处（建任务 + 开下载 + 残片清扫），实际 $sites", sites.size == 3)
         val offenders = sites.filter { args -> allowedRequestSerializers.none { it in args } }
         assertTrue("出站请求体超出 §6 协议允许的两个：$offenders", offenders.isEmpty())
     }

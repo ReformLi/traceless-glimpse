@@ -190,6 +190,16 @@ class EngineClient:
         items = payload.get("items")
         return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
 
+    def sweep_partials(self) -> dict:
+        """``POST /v1/maintenance/sweep-partials``（全量、不限龄）→ 残片清扫台账。
+
+        空请求体 = 全量模式：引擎扫输出目录里的 ``.part`` / ``.ytdl`` /
+        ``.part-FragN`` / ``bgv-*`` 中间文件，非终态任务的产物族受保护。
+        成品视频（用户的东西）不在射程内。返回
+        ``{"deletedCount", "freedBytes", "skippedActive"}``。
+        """
+        return self._request("POST", "/v1/maintenance/sweep-partials", body={})
+
     def get_peers(self) -> dict:
         """``GET /v1/peers`` → 联机设备与最近任务来源（M22）。
 

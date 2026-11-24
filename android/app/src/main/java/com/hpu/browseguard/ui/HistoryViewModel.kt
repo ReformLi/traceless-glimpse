@@ -7,8 +7,12 @@ import com.hpu.browseguard.data.download.DownloadCoordinator
 import com.hpu.browseguard.data.history.DeleteChoice
 import com.hpu.browseguard.data.history.DeletionPolicy
 import com.hpu.browseguard.data.history.DownloadRecord
+import com.hpu.browseguard.data.history.EnginePartialSweeper
 import com.hpu.browseguard.data.history.HistoryRepository
+import com.hpu.browseguard.data.history.RecordLocation
 import com.hpu.browseguard.data.history.RecordStatus
+import com.hpu.browseguard.data.history.locationOf
+import com.hpu.browseguard.data.backend.isLocalTaskId
 import com.hpu.browseguard.data.media.ArtifactSnapshot
 import com.hpu.browseguard.data.media.MediaProbe
 import com.hpu.browseguard.data.output.ArtifactChange
@@ -72,6 +76,7 @@ class HistoryViewModel(
     private val mover: ArtifactMover,
     private val probe: MediaProbe,
     private val sandboxRoot: String?,
+    private val engineSweeper: EnginePartialSweeper,
 ) : ViewModel() {
 
     private val filter = MutableStateFlow(DownloadFilter.ALL)
@@ -167,13 +172,14 @@ class HistoryViewModel(
     fun delete(ids: List<String>, choice: DeleteChoice) {
         if (ids.isEmpty()) return
         runOperation {
-            for (id in ids) {
-                val status = recordOf(id)?.status
-                if (status in inFlightStatuses) {
-                    downloads.cancel(id)
+            val rows = ids.mapNotNull(::recordOf)
+            for (record in rows) {
+                if (record.status in inFlightStatuses) {
+                    downloads.cancel(record.id)
                 }
-                history.delete(id, choice)
+                history.delete(record.id, choice)
             }
+            sweepEngineLeftovers(rows)
             selection.value = emptySet()
             details.value = DetailsState.Hidden
             _report.value = OperationReport(OperationVerb.DELETE, succeeded = ids.size)
@@ -240,12 +246,22 @@ class HistoryViewModel(
         moveSelected(MoveTarget.PrivateSandbox)
     }
 
+    /**
+     * 清空全部历史（一键清理的第一步）。
+     *
+     * 先取消还在跑的下载再删：与批量删除同一规则——协调器那条流还往 `.part` 里写字节，
+     * 行先没了就会留下没人认领的半成品；引擎侧任务同样要下发取消，不能留着它在电脑上白跑。
+     */
     fun clearAll() {
         if (_clearing.value) return
         viewModelScope.launch {
             _clearing.value = true
             try {
+                val rows = allRecords.value.orEmpty()
+                rows.filter { it.status in inFlightStatuses }
+                    .forEach { downloads.cancel(it.id) }
                 history.deleteAll()
+                sweepEngineLeftovers(rows)
                 selection.value = emptySet()
                 details.value = DetailsState.Hidden
             } finally {
@@ -315,6 +331,36 @@ class HistoryViewModel(
     private fun recordOf(id: String): DownloadRecord? = allRecords.value?.firstOrNull { it.id == id }
 
     /**
+     * 引擎侧残片的联动清扫：删除的行在电脑上留了中间文件时，让引擎把那一族带走。
+     *
+     * 射程是「失败 / 取消 / 中断」+「删之前还在跑、已由调用方取消」两种：
+     * - 前三种是删的时候残片已经没人管了；
+     * - 后一种（[inFlightStatuses]）在本方法被调用前已经 `downloads.cancel()`，
+     *   引擎任务即将变 cancelled，它的半成品同样没人认领——不带上就会留到 7 天后的
+     *   自动清扫。同时把 outputPath 一起传：定向模式的 paths 不受活动态保护，
+     *   万一引擎还没处理完取消，tasks 那条被跳过，paths 这条仍能立刻清掉。
+     *
+     * **DONE 行永远不在射程里**：成品是用户的东西，删记录也不许替他删片。
+     * 手机本地的半成品由 [HistoryRepository.delete] 自己回收，不经这条路。
+     * fire-and-forget：引擎没开机时这一步静默失败，PC 侧还有 7 天自动清扫
+     * 和桌面端手动清理兜底；主操作（删行）不能被一次连不上的电脑拖住。
+     */
+    private fun sweepEngineLeftovers(rows: List<DownloadRecord>) {
+        val targets = rows.filter {
+            (it.status in engineLeftoverStatuses || it.status in inFlightStatuses) &&
+                locationOf(it.outputPath, sandboxRoot) == RecordLocation.ENGINE
+        }
+        val taskIds = targets
+            .mapNotNull { it.taskId?.takeUnless(String::isBlank) }
+            .filterNot(::isLocalTaskId)
+        val paths = targets.mapNotNull { it.outputPath }
+        if (taskIds.isEmpty() && paths.isEmpty()) return
+        viewModelScope.launch {
+            runCatching { engineSweeper.sweep(taskIds, paths) }
+        }
+    }
+
+    /**
      * 一段批量操作的壳：串行跑、期间置 `busy`。
      *
      * 串行而不是并发：一次移动要占满磁盘 IO，两个批次同时跑只会互相拖慢；
@@ -336,12 +382,17 @@ class HistoryViewModel(
         /** 删这些状态的行之前要先取消：协程还活着，行没了它就会把半成品写到没人认领的地方。 */
         private val inFlightStatuses = setOf(RecordStatus.DOWNLOADING, RecordStatus.SNIFFING)
 
+        /** 只有这三类终态会在 PC 上留下没用的中间残片；DONE 的成品永远不在清扫射程里。 */
+        private val engineLeftoverStatuses =
+            setOf(RecordStatus.FAILED, RecordStatus.CANCELLED, RecordStatus.INTERRUPTED)
+
         fun factory(
             history: HistoryRepository,
             downloads: DownloadCoordinator,
             mover: ArtifactMover,
             probe: MediaProbe,
             sandboxRoot: String?,
+            engineSweeper: EnginePartialSweeper,
         ): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
@@ -349,7 +400,7 @@ class HistoryViewModel(
                     require(modelClass.isAssignableFrom(HistoryViewModel::class.java)) {
                         "HistoryViewModel.Factory 不认识的类型：$modelClass"
                     }
-                    return HistoryViewModel(history, downloads, mover, probe, sandboxRoot) as T
+                    return HistoryViewModel(history, downloads, mover, probe, sandboxRoot, engineSweeper) as T
                 }
             }
     }

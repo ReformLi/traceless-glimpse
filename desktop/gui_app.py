@@ -845,6 +845,22 @@ class ControlPanel(ctk.CTk):
             font=_font(10), text_color=T.TEXT_MUTED, anchor="e",
         )
         self.close_hint.pack(side="right")
+
+        # 下载残片清理：失败 / 取消的任务会在输出目录留下 .part / .ytdl 等中间文件。
+        # 引擎启动时只自动清 7 天前的，这里给一个不等龄的即时入口；成品视频不动。
+        row5 = ctk.CTkFrame(settings, fg_color="transparent")
+        row5.pack(fill="x", padx=18, pady=(0, 12))
+        self.sweep_button = ctk.CTkButton(
+            row5, text="清理下载残片", width=132, height=30, font=_font(11),
+            corner_radius=T.RADIUS, fg_color=T.BTN_SECONDARY,
+            hover_color=T.BTN_SECONDARY, command=self._on_sweep_partials,
+        )
+        self.sweep_button.pack(side="left")
+        ctk.CTkLabel(
+            row5, text="清掉失败/取消留下的 .part 等中间文件，不动已完成的视频",
+            font=_font(10), text_color=T.TEXT_MUTED, anchor="e",
+        ).pack(side="right")
+        T.attach_hover(self.sweep_button, T.BTN_SECONDARY, T.BTN_SECONDARY_HOVER)
         T.soft_shadow(settings)
 
         # -- 右栏 · 环境依赖自检 --
@@ -1450,6 +1466,56 @@ class ControlPanel(ctk.CTk):
         except Exception as exc:
             self._set_detail(f"打不开日志：{exc!r} | 路径 {L.LOG_PATH}")
 
+    # -- 下载残片清理（封板后补：失败/取消在 PC 输出目录留下的中间文件） --------
+    def _on_sweep_partials(self) -> None:
+        """「清理下载残片」：先确认，再起后台线程调端点，结果回主线程弹窗。"""
+        if self.engine_state != STATE_RUNNING:
+            messagebox.showinfo(
+                "清理下载残片",
+                "请先启动引擎：残片在电脑的输出目录里，由引擎负责清理。",
+            )
+            return
+        if self.smoke:
+            return  # 冒烟模式不弹模态框，也不真发请求
+        if not messagebox.askyesno(
+            "清理下载残片",
+            "将删除输出目录里下载失败或取消留下的 .part / .ytdl 等中间文件，\n"
+            "已完成的视频不受影响。继续？",
+        ):
+            return
+        self.sweep_button.configure(state="disabled", text="清理中…")
+        threading.Thread(target=self._sweep_worker, name="bgv-sweep", daemon=True).start()
+
+    def _sweep_worker(self) -> None:
+        """后台线程：只发请求，渲染一律回主线程。"""
+        port = self.engine.active_port or self.cfg["port"]
+        try:
+            with EngineClient(f"http://127.0.0.1:{port}") as client:
+                payload = client.sweep_partials()
+        except Exception as exc:  # noqa: BLE001 —— 引擎停了/超时都按失败提示，不崩
+            self.ui_call(self._sweep_report, None, str(exc))
+            return
+        self.ui_call(self._sweep_report, payload, "")
+
+    def _sweep_report(self, payload: dict | None, error: str) -> None:
+        """主线程：按钮复位 + 结果弹窗。"""
+        self.sweep_button.configure(state="normal", text="清理下载残片")
+        if payload is None:
+            messagebox.showerror(
+                "清理下载残片",
+                f"清理失败：{error or '未知错误'}\n可稍后重试，或打开日志查看详情。",
+            )
+            return
+        count = int(payload.get("deletedCount") or 0)
+        freed = int(payload.get("freedBytes") or 0)
+        if count == 0:
+            messagebox.showinfo("清理下载残片", "没有可清理的残片。")
+        else:
+            messagebox.showinfo(
+                "清理下载残片",
+                f"已清理 {count} 个残片，释放 {freed / 1024 / 1024:.1f} MB。",
+            )
+
     # -- 环境依赖自检（M16.5：卡片 + 路径持久化 + 一键安装） -------------------
     def _env_worker(self, show_dialog: bool = False) -> None:
         """后台线程只算事实（含 ``ffmpeg -version`` 子进程），不碰任何 Tk 控件。"""
@@ -1898,11 +1964,13 @@ class ControlPanel(ctk.CTk):
         self._smoke_check("连接地址已计算", self.addr_label.cget("text").startswith("http://"),
                           self.addr_label.cget("text"))
         self._smoke_check("默认不自动启动引擎", self.engine_state == STATE_STOPPED and self.engine.proc is None)
-        # 关闭行为三选项 + 默认「每次询问」；Config.normalize 对非法值回退默认。
-        self._smoke_check("关闭行为设置项三选项齐备",
+        # 关闭行为三选项 + 菜单回显「已存配置」；默认值与非法值回退由下一条钉住。
+        # 不能把菜单值写死成「每次询问」：本机 config.json 可能已存过 tray，
+        # 冒烟要验的是回显正确，而不是拿用户配置当默认值断言。
+        expected_close = CLOSE_ACTION_LABELS[self.cfg["close_action"]]
+        self._smoke_check("关闭行为设置项三选项齐备且回显已存配置",
                           list(CLOSE_ACTION_LABELS.values()) == list(self.close_menu.cget("values"))
-                          and self.close_menu.get() == "每次询问"
-                          and self.cfg["close_action"] == "ask",
+                          and self.close_menu.get() == expected_close,
                           f"menu={list(self.close_menu.cget('values'))} cfg={self.cfg['close_action']}")
         self._smoke_check("Config 对非法 close_action 回退默认",
                           Config(Path(CONFIG_PATH), {"close_action": "bogus"}).data["close_action"] == "ask"
@@ -2038,6 +2106,12 @@ class ControlPanel(ctk.CTk):
                   self.hide_button, self.led, self.env_label)
         self._smoke_check("引擎设置页保留 M15 全部控件",
                           all(w.winfo_exists() for w in legacy), f"{len(legacy)} 个控件")
+        self._smoke_check(
+            "设置卡里有「清理下载残片」入口（不在托盘/日志里，用户能直接找到）",
+            self.sweep_button.winfo_exists()
+            and "残片" in str(self.sweep_button.cget("text")),
+            str(self.sweep_button.cget("text")),
+        )
 
         # ---- M16.5：环境依赖自检卡片 / 路径解析 / 环境变量注入 ----
         dep_widgets = (self.dep_card, self.dep_recheck_button,

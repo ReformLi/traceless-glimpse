@@ -54,6 +54,19 @@ interface DownloadRecordDao {
     suspend fun findByStatuses(statuses: List<RecordStatus>): List<DownloadRecord>
 
     /**
+     * 自动清理的候选集：指定状态且最后更新早于 [cutoff] 的行。
+     *
+     * 只用于「失败 / 取消 / 中断」这类没有成品价值的终态；DONE 永远不进候选集。
+     * 用 `updatedAt` 而不是 `createdAt`：一条失败行被重试成功会变成 DONE，
+     * 不该再按旧的创建时间被盯上。
+     */
+    @Query(
+        "SELECT * FROM download_records WHERE status IN (:statuses) AND updatedAt < :cutoff " +
+            "ORDER BY updatedAt ASC"
+    )
+    suspend fun findStaleByStatuses(statuses: List<RecordStatus>, cutoff: Long): List<DownloadRecord>
+
+    /**
      * 进度只改三个数字和这一行当前那句提示，不碰 `updatedAt`：
      * 一条正在跑的任务不该因为每秒心跳就从「今天 18:02」一路漂到列表最上面。
      */
@@ -103,6 +116,9 @@ interface DownloadRecordDao {
 
     @Query("DELETE FROM download_records WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM download_records WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<String>)
 
     @Query("DELETE FROM download_records")
     suspend fun deleteAll()

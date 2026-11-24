@@ -18,6 +18,7 @@ import com.hpu.browseguard.data.cookie.PrefsCookieConsentStore
 import com.hpu.browseguard.data.cookie.WebViewCookieVault
 import com.hpu.browseguard.data.download.DownloadCoordinator
 import com.hpu.browseguard.data.history.BrowseGuardDatabase
+import com.hpu.browseguard.data.history.EnginePartialSweeper
 import com.hpu.browseguard.data.history.HistoryRepository
 import com.hpu.browseguard.data.history.ReconcileReport
 import com.hpu.browseguard.data.history.RoomHistoryRepository
@@ -32,6 +33,7 @@ import com.hpu.browseguard.data.output.SafFileMover
 import com.hpu.browseguard.data.output.SafOutputDirectory
 import com.hpu.browseguard.data.privacy.BrowsingTraceSweeper
 import com.hpu.browseguard.data.privacy.WebViewTraceSweeper
+import com.hpu.browseguard.shared.model.SweepPartialsRequest
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -100,6 +102,18 @@ class AppContainer(context: Context) : BackendProvider {
         )
     }
 
+    /**
+     * 引擎侧残片清扫口：删「失败/取消/中断」行时定向带走 PC 上的 `.part` 族。
+     * 每次调用读当前 baseUrl——设置页改完地址立刻生效，与上面两个后端一致。
+     */
+    val engineSweeper: EnginePartialSweeper =
+        EnginePartialSweeper { taskIds, paths ->
+            client.sweepPartials(
+                settings.baseUrl,
+                SweepPartialsRequest(taskIds = taskIds, paths = paths),
+            )
+        }
+
     override suspend fun publishOutput(source: File): OutputPublish = outputs.publish(source)
 
     private val database by lazy { BrowseGuardDatabase.build(app) }
@@ -164,6 +178,10 @@ class AppContainer(context: Context) : BackendProvider {
     suspend fun reconcileHistory(): ReconcileReport {
         val reachable = engineReachable()
         val report = history.reconcile(reachable) { taskId -> lookupTask(taskId) }
+        // 超期垃圾回收：只清 30 天前的失败 / 取消 / 中断行，连没写完的沙盒产物一起删。
+        // 放在对账之后：本次对账刚写成「已中断」的行 updatedAt 是现在，不会被当场回收；
+        // 与引擎是否可达无关——这些行本来就没有远端状态可等。
+        val purged = history.purgeStaleUnfinished()
         if (!reachable) {
             audit.log(
                 "audit_history_reconcile_skipped",
@@ -174,7 +192,7 @@ class AppContainer(context: Context) : BackendProvider {
                 ),
             )
         }
-        if (report.scanned > 0 || report.orphansRemoved > 0 || report.ghostsRemoved > 0) {
+        if (report.scanned > 0 || report.orphansRemoved > 0 || report.ghostsRemoved > 0 || purged > 0) {
             audit.log(
                 "audit_history_reconcile",
                 mapOf(
@@ -184,6 +202,7 @@ class AppContainer(context: Context) : BackendProvider {
                     "skipped" to report.skipped.toString(),
                     "orphans" to report.orphansRemoved.toString(),
                     "ghosts" to report.ghostsRemoved.toString(),
+                    "stale_purged" to purged.toString(),
                 ),
             )
         }

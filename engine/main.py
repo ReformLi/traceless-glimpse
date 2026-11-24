@@ -38,6 +38,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from models import (
@@ -62,6 +63,7 @@ from models import (
     SelfcheckResponse,
     SniffResult,
     SniffResultsResponse,
+    StrictModel,
     Task,
     TaskCreateRequest,
     TaskListResponse,
@@ -79,6 +81,7 @@ from security import (
     validate_output_target,
 )
 from log_redaction import install_log_redaction
+from partial_sweeper import sweep_partials, sweep_task_families
 from persistence import get_store
 from services import downloader as downloader_service
 from services import environment as environment_service
@@ -1196,6 +1199,25 @@ async def _lifespan(_: FastAPI):
     # 顺序反了 TASKS 就会攥着已删的行，下一次 upsert 又把它写回库。
     get_store().sweep_old_tasks()
     _restore_state()
+    # 下载残片自动清扫（全量 + 只清 7 天前的）：失败 / 取消 / 强杀留下的 .part 等
+    # 中间文件，用户没有任何手动清理入口，必须在引擎起来时顺手收走。
+    # 放在 _restore_state 之后：保护集要靠内存 TASKS 里恢复回来的非终态行——
+    # 恢复前扫，重启续传的半成品会被当孤儿删掉。
+    auto_report = sweep_partials(
+        OUTPUT_DIR_ALLOWLIST,
+        protect_paths=[
+            record.task.outputPath
+            for record in TASKS.values()
+            if record.task.status not in TERMINAL_STATES and record.task.outputPath
+        ],
+        only_stale=True,
+    )
+    logger.info(
+        "partial_sweep mode=auto deleted=%d freed=%d skipped_active=%d",
+        len(auto_report.deleted),
+        auto_report.freed_bytes,
+        auto_report.protected,
+    )
     await WORKER.start()
     if ENGINE_MODE == "real":
         for record in list(TASKS.values()):
@@ -1534,6 +1556,101 @@ def cancel_task(task_id: str):
     logger.info("cancel_requested task_id=%s from_status=%s", task_id, record.task.status.value)
     _transition(record.task, TaskStatus.CANCELLED)
     return _task_response(record.task)
+
+
+# ---------------------------------------------------------------------------
+# 维护：下载残片清扫（POST /v1/maintenance/sweep-partials）
+# ---------------------------------------------------------------------------
+# 请求 / 响应模型不走 models.py 的协议对账清单（export_schema.MODELS）：
+# 这是引擎本地的维护端点，桌面端按钮与 lifespan 自动扫共用；手机端的
+# parallel 实现落地时若要进 schema 对账，由主线程统一同步三处清单。
+
+
+class SweepPartialsRequest(StrictModel):
+    """POST /v1/maintenance/sweep-partials 请求体（全字段可选默认空）。
+
+    ``taskIds`` / ``paths`` 均空 → 全量模式；非空 → 定向模式（``onlyStale`` 忽略）。
+    """
+
+    taskIds: list[str] = Field(default_factory=list)
+    paths: list[str] = Field(default_factory=list)
+    onlyStale: bool = False
+
+
+class SweepPartialsResponse(StrictModel):
+    """POST /v1/maintenance/sweep-partials 响应。
+
+    ``skippedActive``：定向模式下仍是活动态的任务数（其残片不删）；
+    全量模式下为因非终态任务保护而跳过的残片数。
+    """
+
+    deletedCount: int
+    freedBytes: int
+    skippedActive: int
+
+
+@app.post("/v1/maintenance/sweep-partials")
+def sweep_partials_endpoint(req: SweepPartialsRequest):
+    """清理下载失败 / 取消留在 PC 侧的残片（.part / .ytdl / .part-FragN / bgv-* 标签族）。
+
+    两种模式（协议已与手机端约定，不得偏离）：
+
+    * ``taskIds`` / ``paths`` 均空 → **全量**：扫 OUTPUT_DIR_ALLOWLIST，
+      protect = 内存 TASKS 里非终态任务的 outputPath，``onlyStale`` 生效
+      （默认 false 不限龄）；
+    * 非空 → **定向**：taskIds 从内存 TASKS 查——仍是活动态 → 计入
+      ``skippedActive`` 不删；终态或查不到（已被保留期清扫）→ 取其
+      outputPath 作锚（可能为 None，跳过）。paths 逐个过输出目录白名单
+      校验，越界 → SecurityError（400）。``onlyStale`` 在定向模式忽略。
+
+    幂等：查不到的 taskId 不报错。成品文件（用户的东西）绝不能删——
+    残片判定是白名单式，见 partial_sweeper.is_partial_name。
+    """
+    task_ids = [item for item in req.taskIds if item]
+    paths = [item for item in req.paths if item]
+    if not task_ids and not paths:
+        # 全量：保护集 = 非终态任务的 outputPath 族（同目录同起名都算一族）。
+        report = sweep_partials(
+            OUTPUT_DIR_ALLOWLIST,
+            protect_paths=[
+                record.task.outputPath
+                for record in TASKS.values()
+                if record.task.status not in TERMINAL_STATES and record.task.outputPath
+            ],
+            only_stale=req.onlyStale,
+        )
+        mode = "full"
+        skipped_active = report.protected
+    else:
+        anchors: list[str | None] = []
+        skipped_active = 0
+        for task_id in task_ids:
+            record = TASKS.get(task_id)
+            if record is None:
+                continue  # 幂等：保留期清扫 / 重启后查不到属正常，不报错
+            if record.task.status not in TERMINAL_STATES:
+                skipped_active += 1  # 还在跑：残片可能是活跃半成品，不删
+                continue
+            anchors.append(record.task.outputPath)
+        for path in paths:
+            # 越界路径当场拒绝（SecurityError → 400），不让清扫成为任意删文件的入口
+            validate_output_dir(path, allowlist=OUTPUT_DIR_ALLOWLIST)
+            anchors.append(path)
+        report = sweep_task_families(anchors, OUTPUT_DIR_ALLOWLIST)
+        mode = "targeted"
+    body = SweepPartialsResponse(
+        deletedCount=len(report.deleted),
+        freedBytes=report.freed_bytes,
+        skippedActive=skipped_active,
+    )
+    logger.info(
+        "partial_sweep mode=%s deleted=%d freed=%d skipped_active=%d",
+        mode,
+        body.deletedCount,
+        body.freedBytes,
+        body.skippedActive,
+    )
+    return JSONResponse(content=body.model_dump(mode="json"), headers=PROTOCOL_HEADERS)
 
 
 if __name__ == "__main__":
