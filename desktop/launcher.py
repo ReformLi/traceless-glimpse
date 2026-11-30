@@ -595,6 +595,10 @@ class EngineProcess:
         #: :meth:`start` 写完启动标记后 engine.log 的字节长度；:meth:`discover_server_pid`
         #: 只扫这之后的内容，杜绝拿上一轮的旧 PID 去补杀。
         self._log_offset: int | None = None
+        #: **本轮**是否发生过运行中轮转（4MB 上限触发）。只有 True 时
+        #: :meth:`discover_server_pid` 才允许去 ``.1`` 找 PID：那时的 ``.1``
+        #: 是本轮日志的前半段；否则 ``.1`` 是上一轮留下的，读它会拿旧 PID。
+        self._log_rotated_live: bool = False
 
     def discover_server_pid(self) -> int | None:
         """从 engine.log 抓 ``Started server process [NNNN]``，只认**本次运行**写出的。
@@ -614,9 +618,11 @@ class EngineProcess:
         except OSError:
             return None
         found = re.findall(r"Started server process \[(\d+)\]", text)
-        if not found:
-            # 运行中轮转过就说明开头那段（含 PID 行）被挪进了 .1。
-            # 这是一个纯只读的补救路径：找不到就仍按旧规则清空，绝不拿旧 PID 去补杀。
+        if not found and self._log_rotated_live:
+            # 只有「本轮运行中轮转」挪出去的 .1 才装着本次的 PID 行。
+            # start() 里的 rotate_log() 也会生成 .1，但那是**上一轮**的日志——
+            # 引擎还没来得及打 banner 时走到这里，读它拿回的是旧 PID，
+            # PID 一旦被系统复用，stop() 的精准补杀就会打到无关进程（封板审计·误杀）。
             try:
                 with open(LOG_PATH.with_name(LOG_PATH.name + ".1"), "rb") as backup:
                     text = backup.read().decode("utf-8", "replace")
@@ -672,7 +678,10 @@ class EngineProcess:
         self.log_handle.flush()
         # 本次运行的日志起点与 PID 清零：补杀只认本次写出的 server PID，
         # 绝不拿上一轮的旧 PID 去打（封板审计·误杀）。
+        # rotate_log() 刚生成的 .1 属于上一轮——轮转标记必须在这里复位，
+        # 否则 discover_server_pid 会把上一轮的 PID 当成本轮的。
         self._log_offset = LOG_PATH.stat().st_size
+        self._log_rotated_live = False
         self.server_pid = None
 
         cmd = build_engine_command(use_host, use_port)
@@ -753,7 +762,10 @@ class EngineProcess:
             self.log_handle = None
             return
         # 新文件从 0 开始：补杀时的「只认本次日志」护栏跟着重置。
+        # 同时标记「本轮轮转过」：这时 .1 是本轮日志的前半段（含 PID 行），
+        # discover_server_pid 才被允许去那里找。
         self._log_offset = 0
+        self._log_rotated_live = True
 
     @property
     def pid(self) -> int | None:
