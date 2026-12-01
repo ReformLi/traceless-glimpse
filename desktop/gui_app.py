@@ -82,6 +82,9 @@ from engine_client import (  # noqa: E402
 )
 
 APP_NAME = L.APP_NAME
+#: 与 Android versionName 同步递增（单一来源在 launcher.py），展示位：
+#: 主窗口头部副标题、窗口标题、托盘悬停提示。
+APP_VERSION = L.APP_VERSION
 CONFIG_PATH = L.data_dir() / "config.json"
 
 DEFAULT_OUTPUT_DIR = str(Path.home() / "Videos" / "BGV")
@@ -459,7 +462,7 @@ class ControlPanel(ctk.CTk):
         except Exception:
             pass
 
-        self.title(f"{APP_NAME} · 控制面板")
+        self.title(f"{APP_NAME} v{APP_VERSION} · 控制面板")
         # 2026-11 美化轮：旧 760x850 接近正方形被嫌「太方」；改横向宽幅
         # 1000x680，Tab① 改双栏（左：连接+控制，右：设置+依赖）适配新比例。
         self.geometry(T.WINDOW_GEOMETRY)
@@ -548,8 +551,11 @@ class ControlPanel(ctk.CTk):
         left.pack(side="left", fill="y")
         ctk.CTkLabel(left, text="无痕掠影 · 本地引擎", font=_font(20, "bold"),
                      anchor="w").pack(anchor="w")
-        ctk.CTkLabel(left, text="PC 控制面板 · 手机 App 联机 / 本机独立下载",
-                     font=_font(11), text_color=T.TEXT_MUTED, anchor="w").pack(anchor="w")
+        # 副标题顺带版本号：挨着大标题、muted 小字，看得见但不抢戏。
+        self.header_subtitle = ctk.CTkLabel(
+            left, text=f"PC 控制面板 v{APP_VERSION} · 手机 App 联机 / 本机独立下载",
+            font=_font(11), text_color=T.TEXT_MUTED, anchor="w")
+        self.header_subtitle.pack(anchor="w")
         # 外观切换不带行内标签：右缘挂一个孤字不好看，下拉框的值
         # （跟随系统 / 浅色 / 深色）本身自解释。
         self.appearance_menu = ctk.CTkOptionMenu(
@@ -1690,7 +1696,9 @@ class ControlPanel(ctk.CTk):
             pystray.MenuItem("退出", self._tray_quit),
         )
         self._tray_labels = [getattr(item, "text", "") for item in menu]
-        self.icon = pystray.Icon("bgv-control-panel", L.shield_image(L.SHIELD_BLUE), APP_NAME, menu)
+        self.icon = pystray.Icon(
+            "bgv-control-panel", L.shield_image(L.SHIELD_BLUE),
+            f"{APP_NAME} v{APP_VERSION}", menu)
         self._tray_thread = threading.Thread(target=self._tray_run, name="bgv-tray", daemon=True)
         self._tray_thread.start()
 
@@ -1736,7 +1744,7 @@ class ControlPanel(ctk.CTk):
             return
         try:
             self.icon.icon = L.shield_image(TRAY_COLOR[self.engine_state])
-            self.icon.title = f"{APP_NAME} · {STATUS_TEXT[self.engine_state]}"
+            self.icon.title = f"{APP_NAME} v{APP_VERSION} · {STATUS_TEXT[self.engine_state]}"
         except Exception as exc:
             L.log(f"更新托盘图标失败（不影响菜单）: {exc!r}")
 
@@ -1949,6 +1957,12 @@ class ControlPanel(ctk.CTk):
     def _smoke_begin(self) -> None:
         self._smoke_check("主界面构建并可见", self.engine_state == STATE_STOPPED and self.winfo_width() >= 680,
                           f"geometry={self.winfo_width()}x{self.winfo_height()}")
+        # 版本号展示（与 Android versionName 同步递增）：窗口标题与 header
+        # 副标题用的是同一常量，这里只要它出现在两处文案里即可。
+        self._smoke_check("窗口标题与头部副标题带版本号",
+                          f"v{APP_VERSION}" in self.title()
+                          and f"v{APP_VERSION}" in self.header_subtitle.cget("text"),
+                          f"title={self.title()} subtitle={self.header_subtitle.cget('text')}")
         # 2026-11 美化轮：横向宽幅窗口 + 组件圆角统一 12px。
         self._smoke_check("窗口为横向宽幅（不再方正）",
                           self.winfo_width() > self.winfo_height(),
@@ -2073,6 +2087,11 @@ class ControlPanel(ctk.CTk):
         self._smoke_check("托盘菜单四项齐备",
                           all(x in self._tray_labels for x in TRAY_REQUIRED_LABELS),
                           "/".join(x for x in self._tray_labels if x != "- - - -"))
+        # 后台（托盘）模式也要能认出版本：悬停提示由 _update_tray_icon 或初始
+        # Icon title 提供，两处都拼了 v{APP_VERSION}，这里只验结果。
+        self._smoke_check("托盘悬停提示带版本号",
+                          self.icon is not None and f"v{APP_VERSION}" in (self.icon.title or ""),
+                          str(self.icon.title if self.icon else None))
         # 托盘隐藏恰好弹一条「已最小化到系统托盘」气泡（用户裁决保留，兼当关闭反馈）：
         # spy 住 icon.notify 后真跑一次 hide_to_tray，断言气泡恰好 1 次且文案正确 + 窗口确实收起；
         # 随后立刻恢复可见，不挡后面的检查与截图。
@@ -2294,7 +2313,8 @@ class ControlPanel(ctk.CTk):
                           any(str(c).lstrip("#").lower() in led_color for c in T.SUCCESS), led_color)
         self._smoke_check("托盘运行中且状态标题已更新",
                           self.icon is not None and self.icon.visible
-                          and "运行中" in (self.icon.title or ""), str(self.icon.title if self.icon else None))
+                          and "运行中" in (self.icon.title or "")
+                          and f"v{APP_VERSION}" in (self.icon.title or ""), str(self.icon.title if self.icon else None))
         self._smoke_check("设置项运行中已锁定", self.start_button.cget("state") == "disabled",
                           f"start={self.start_button.cget('state')} host={self.host_menu.cget('state')}")
 

@@ -105,6 +105,10 @@ def rotate_log() -> None:
 
 APP_NAME = "无痕掠影 · 本地引擎"
 
+#: 桌面端版本号：与 Android `versionName` 同步递增（用户在两端的「关于」处
+#: 看到的必须是同一个数）。展示位：主窗口头部副标题、窗口标题、托盘悬停提示。
+APP_VERSION = "1.3.0"
+
 # Windows 通知来源栏（气泡左上角）显示的应用名。
 APP_DISPLAY_NAME = "无痕掠影引擎"
 
@@ -912,7 +916,7 @@ class Launcher:
         self.state = "error"
         self.error_detail = detail
         log(f"错误: {detail.splitlines()[0]}")
-        self._set_icon(True, f"{APP_NAME} · 异常")
+        self._set_icon(True, f"{APP_NAME} v{APP_VERSION} · 异常")
         message_box("引擎启动失败", f"{detail}\n\n完整日志见 engine.log（托盘菜单可打开）。", error=True)
 
     # -- 菜单动作 -------------------------------------------------------------
@@ -976,7 +980,7 @@ class Launcher:
         self.state = "ready"
         url = connection_url()
         log(f"引擎就绪：{url}  (pid={self.engine.pid})")
-        self._set_icon(False, f"{APP_NAME} · {url}")
+        self._set_icon(False, f"{APP_NAME} v{APP_VERSION} · {url}")
         # 「引擎已启动」不再弹托盘气泡：托盘悬停标题已经带连接地址，气泡只会反复打扰。
         if not _HEADLESS:
             message_box("连接地址", address_text())
@@ -1010,7 +1014,7 @@ class Launcher:
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("退出", self.on_quit),
         )
-        self.icon = pystray.Icon("bgv-engine", shield_image(SHIELD_BLUE), APP_NAME, menu)
+        self.icon = pystray.Icon("bgv-engine", shield_image(SHIELD_BLUE), f"{APP_NAME} v{APP_VERSION}", menu)
 
         threading.Thread(target=self.monitor, name="bgv-monitor", daemon=True).start()
 
